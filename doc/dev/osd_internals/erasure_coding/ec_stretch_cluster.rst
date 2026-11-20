@@ -2341,6 +2341,12 @@ This needs Replicate Transaction (:ref:`Replicate Transaction (Preferred Path)
 <ecsc-replicate-transaction-preferred-path>`), because the Zone Primary must be able to process
 transactions and fan out shard writes in its zone.
 
+Client target selection uses the PG's acting set and the same Zone Primary
+selection as peering. It uses the client's ``crush_location`` to find a
+local target. A match only above the zone boundary (for example, at the CRUSH
+root) does not count as local. If there is no unambiguous local target or it
+is down, the client can use the acting primary.
+
 .. mermaid::
 
    sequenceDiagram
