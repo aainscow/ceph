@@ -17,6 +17,7 @@
 #include "Striper.h"
 
 #include <algorithm>
+#include <limits>
 #include <sstream>
 #include <tuple>
 
@@ -4743,20 +4744,26 @@ void Objecter::_send_op(Op *op)
 
 int Objecter::calc_op_budget(const bc::small_vector_base<OSDOp>& ops)
 {
-  int op_budget = 0;
+  // count in 64 bits and saturate: a read may name any length, and a
+  // budget that wrapped negative would trip the throttle's asserts
+  constexpr uint64_t max_budget = std::numeric_limits<int>::max();
+  uint64_t op_budget = 0;
+  auto charge = [&](uint64_t bytes) {
+    op_budget += std::min(bytes, max_budget);
+  };
   for (auto i = ops.begin(); i != ops.end(); ++i) {
     if (i->op.op & CEPH_OSD_OP_MODE_WR) {
-      op_budget += i->indata.length();
+      charge(i->indata.length());
     } else if (ceph_osd_op_mode_read(i->op.op)) {
       if (ceph_osd_op_uses_extent(i->op.op)) {
         if ((int64_t)i->op.extent.length > 0)
-          op_budget += (int64_t)i->op.extent.length;
+          charge(i->op.extent.length);
       } else if (ceph_osd_op_type_attr(i->op.op)) {
-        op_budget += i->op.xattr.name_len + i->op.xattr.value_len;
+        charge(uint64_t(i->op.xattr.name_len) + i->op.xattr.value_len);
       }
     }
   }
-  return op_budget;
+  return std::min(op_budget, max_budget);
 }
 
 void Objecter::_throttle_op(Op *op,
