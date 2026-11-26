@@ -11700,6 +11700,56 @@ TEST_P(StoreTest, SpuriousReadErrorTest) {
   }
 }
 
+// readv() raises BLUESTORE_SPURIOUS_READ_ERRORS for reads that pass their
+// checksums only when retried, as read() does
+TEST_P(StoreTest, SpuriousReadvErrorAlert) {
+  if (string(GetParam()) != "bluestore")
+    return;
+
+  int r;
+  auto logger = store->get_perf_counters();
+  coll_t cid;
+  auto ch = store->create_new_collection(cid);
+  ghobject_t hoid(hobject_t(sobject_t("foo", CEPH_NOSNAP)));
+  bufferlist test_data;
+  test_data.append(std::string(0x2000, 'a'));
+  {
+    ObjectStore::Transaction t;
+    t.create_collection(cid, 0);
+    t.write(cid, hoid, 0, 0x2000, test_data);
+    r = queue_transaction(store, ch, std::move(t));
+    ASSERT_EQ(r, 0);
+    // force cache clear
+    ch.reset();
+    EXPECT_EQ(store->umount(), 0);
+    EXPECT_EQ(store->mount(), 0);
+  }
+  ch = store->open_collection(cid);
+
+  auto spurious_alerts = [this]() {
+    struct store_statfs_t statfs;
+    osd_alert_list_t alerts;
+    EXPECT_EQ(0, store->statfs(&statfs, &alerts));
+    return alerts.count("BLUESTORE_SPURIOUS_READ_ERRORS");
+  };
+  ASSERT_EQ(0u, spurious_alerts());
+
+  SetVal(g_conf(), "bluestore_retry_disk_reads", "255");
+  SetVal(g_conf(), "bluestore_debug_inject_csum_err_probability", "0.8");
+  g_ceph_context->_conf.apply_changes(nullptr);
+  // As in SpuriousReadErrorTest, at least one of 25 reads is retried
+  interval_set<uint64_t> m;
+  m.insert(0, 0x2000);
+  for (int i = 0; i < 25; ++i) {
+    bufferlist in;
+    r = store->readv(ch, hoid, m, in, CEPH_OSD_OP_FLAG_FADVISE_NOCACHE);
+    ASSERT_EQ(0x2000, r);
+    ASSERT_TRUE(bl_eq(test_data, in));
+  }
+  ASSERT_GE(logger->get(l_bluestore_reads_with_retries), 1u);
+  EXPECT_EQ(1u, spurious_alerts());
+}
+
 TEST_P(StoreTest, mergeRegionTest) {
   if (string(GetParam()) != "bluestore")
     return;

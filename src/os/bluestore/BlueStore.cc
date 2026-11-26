@@ -10146,6 +10146,9 @@ int BlueStore::_do_readv(
     dout(5) << __func__ << " read fiemap " << m
             << " failed " << retry_count << " times before succeeding"
             << dendl;
+    stringstream s;
+    s << " reads with retries: " << logger->get(l_bluestore_reads_with_retries);
+    _set_spurious_read_errors_alert(s.str());
   }
   return bl.length();
 }
