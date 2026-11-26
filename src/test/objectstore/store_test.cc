@@ -11636,6 +11636,63 @@ TEST_P(StoreTestDeferredSetup, DISABLED_BluestoreHugeReads)
   }
 }
 
+// readv(), like read(), does not cache what it read into huge pages.
+// Disabled for the same reason as DISABLED_BluestoreHugeReads.
+TEST_P(StoreTestDeferredSetup, DISABLED_BluestoreHugeReadv)
+{
+  if (string(GetParam()) != "bluestore") {
+    return;
+  }
+
+  constexpr static size_t HUGE_BUFFER_SIZE{2_M};
+  SetVal(g_conf(), "bdev_read_preallocated_huge_buffers",
+         fmt::format("{}=2", HUGE_BUFFER_SIZE).c_str());
+  SetVal(g_conf(), "bluestore_max_blob_size",
+         std::to_string(HUGE_BUFFER_SIZE).c_str());
+  SetVal(g_conf(), "bluestore_default_buffered_read", "true");
+  g_ceph_context->_conf.apply_changes(nullptr);
+  DeferredSetup();
+
+  coll_t cid;
+  ghobject_t hoid(hobject_t("test_huge_readv", "", CEPH_NOSNAP, 0, 0, ""));
+  auto ch = store->create_new_collection(cid);
+  bufferlist bl;
+  {
+    bufferptr bp{HUGE_BUFFER_SIZE};
+    // non-zeros! Otherwise the deduplication will take place.
+    ::memset(bp.c_str(), 0x42, HUGE_BUFFER_SIZE);
+    bl.push_back(std::move(bp));
+  }
+  {
+    ObjectStore::Transaction t;
+    t.create_collection(cid, 0);
+    t.touch(cid, hoid);
+    t.write(cid, hoid, 0, bl.length(), bl);
+    ASSERT_EQ(queue_transaction(store, ch, std::move(t)), 0);
+  }
+  // force cache clear
+  ch.reset(nullptr);
+  EXPECT_EQ(store->umount(), 0);
+  EXPECT_EQ(store->mount(), 0);
+  ch = store->open_collection(cid);
+
+  auto logger = store->get_perf_counters();
+  interval_set<uint64_t> m;
+  m.insert(0, HUGE_BUFFER_SIZE);
+  bufferlist bl_1_huge, bl_2;
+  ASSERT_EQ(static_cast<int>(HUGE_BUFFER_SIZE),
+            store->readv(ch, hoid, m, bl_1_huge, 0));
+  ASSERT_TRUE(bl_eq(bl, bl_1_huge));
+  ASSERT_EQ(bl_1_huge.get_num_buffers(), 1);
+  ASSERT_TRUE(is_hugepaged(bl_1_huge.front()));
+
+  const uint64_t hit = logger->get(l_bluestore_buffer_hit_bytes);
+  ASSERT_EQ(static_cast<int>(HUGE_BUFFER_SIZE),
+            store->readv(ch, hoid, m, bl_2, 0));
+  ASSERT_TRUE(bl_eq(bl, bl_2));
+  EXPECT_EQ(hit, logger->get(l_bluestore_buffer_hit_bytes));
+}
+
 TEST_P(StoreTest, SpuriousReadErrorTest) {
   if (string(GetParam()) != "bluestore")
     return;
