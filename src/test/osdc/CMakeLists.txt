@@ -60,3 +60,11 @@ add_executable(unittest_crimson_core_route
   )
 add_ceph_unittest(unittest_crimson_core_route)
 target_link_libraries(unittest_crimson_core_route global ${BLKID_LIBRARIES})
+
+# unittest_objecter_budget
+add_executable(unittest_objecter_budget
+  test_objecter_budget.cc
+  $<TARGET_OBJECTS:unit-main>
+  )
+add_ceph_unittest(unittest_objecter_budget)
+target_link_libraries(unittest_objecter_budget osdc global ${BLKID_LIBRARIES})
