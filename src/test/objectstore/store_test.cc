@@ -11750,6 +11750,54 @@ TEST_P(StoreTest, SpuriousReadvErrorAlert) {
   EXPECT_EQ(1u, spurious_alerts());
 }
 
+// A scrub's readv(), like its read(), reads the device rather than the
+// clean cache
+TEST_P(StoreTest, ReadvScrubBypassesCleanCache) {
+  if (string(GetParam()) != "bluestore")
+    return;
+
+  int r;
+  auto logger = store->get_perf_counters();
+  coll_t cid;
+  auto ch = store->create_new_collection(cid);
+  ghobject_t hoid(hobject_t(sobject_t("foo", CEPH_NOSNAP)));
+  bufferlist test_data;
+  test_data.append(std::string(0x2000, 'a'));
+  {
+    ObjectStore::Transaction t;
+    t.create_collection(cid, 0);
+    t.write(cid, hoid, 0, 0x2000, test_data);
+    r = queue_transaction(store, ch, std::move(t));
+    ASSERT_EQ(r, 0);
+    // force cache clear
+    ch.reset();
+    EXPECT_EQ(store->umount(), 0);
+    EXPECT_EQ(store->mount(), 0);
+  }
+  ch = store->open_collection(cid);
+  {
+    bufferlist in;
+    r = store->read(ch, hoid, 0, 0x2000, in, CEPH_OSD_OP_FLAG_FADVISE_WILLNEED);
+    ASSERT_EQ(0x2000, r);
+  }
+
+  interval_set<uint64_t> m;
+  m.insert(0, 0x2000);
+  auto readv_hit_and_miss = [&](uint32_t op_flags) {
+    const uint64_t hit = logger->get(l_bluestore_buffer_hit_bytes);
+    const uint64_t miss = logger->get(l_bluestore_buffer_miss_bytes);
+    bufferlist in;
+    EXPECT_EQ(0x2000, store->readv(ch, hoid, m, in, op_flags));
+    EXPECT_TRUE(bl_eq(test_data, in));
+    return std::make_pair(logger->get(l_bluestore_buffer_hit_bytes) - hit,
+                          logger->get(l_bluestore_buffer_miss_bytes) - miss);
+  };
+  EXPECT_EQ(std::make_pair(uint64_t(0), uint64_t(0x2000)),
+            readv_hit_and_miss(CEPH_OSD_OP_FLAG_SCRUB));
+  EXPECT_EQ(std::make_pair(uint64_t(0x2000), uint64_t(0)),
+            readv_hit_and_miss(0));
+}
+
 TEST_P(StoreTest, mergeRegionTest) {
   if (string(GetParam()) != "bluestore")
     return;
