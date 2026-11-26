@@ -8,6 +8,7 @@
 
 #include "include/utime.h"
 #include "common/Clock.h"
+#include "common/ceph_json.h"
 #include "global/global_context.h"
 
 #include "gtest/gtest.h"
@@ -290,6 +291,69 @@ TEST_P(TestClsCas, get_wrong_data)
     ASSERT_EQ(0, ioctx.operate(oid, op));
   }
   ASSERT_EQ(-ENOENT, ioctx.read(oid, t, 0, 0));
+}
+
+// The verify read of a get fails with EIO on the primary, which parks the
+// op until it repairs the chunk from a replica. The method does not pass
+// the -EAGAIN of its read on, so the op must not answer until the run
+// after the repair, whose read finds the data.
+TEST_P(TestClsCas, verify_get_after_read_eio)
+{
+  if (pool_type != PoolType::REPLICATED) {
+    GTEST_SKIP() << "an EC read decodes around a shard's EIO";
+  }
+  // injectdataerr takes [namespace/]name, and the fixture's namespace
+  // holds a '/'
+  librados::IoCtx io;
+  io.dup(ioctx);
+  const string ns = "verify_get_after_read_eio";
+  io.set_namespace(ns);
+  bufferlist bl;
+  bl.append("my data");
+  string oid = "mychunk";
+  hobject_t ref1, ref2;
+  ref1.oid.name = "foo1";
+  ref2.oid.name = "foo2";
+  {
+    auto op = new_op();
+    cls_cas_chunk_create_or_get_ref(*op, ref1, bl);
+    ASSERT_EQ(0, io.operate(oid, op));
+  }
+
+  bufferlist outbl;
+  string outs;
+  ASSERT_EQ(0, rados.mon_command(
+    "{\"prefix\": \"osd map\", \"pool\": \"" + pool_name +
+    "\", \"object\": \"" + oid + "\", \"nspace\": \"" + ns +
+    "\", \"format\": \"json\"}",
+    {}, &outbl, &outs));
+  JSONParser parser;
+  ASSERT_TRUE(parser.parse(outbl.c_str(), outbl.length()));
+  int primary = -1;
+  JSONDecoder::decode_json("acting_primary", primary, &parser);
+  ASSERT_GE(primary, 0);
+  auto set_inject_read_err = [&](const char *value) {
+    return rados.osd_command(primary,
+      "{\"prefix\": \"config set\", "
+      "\"var\": \"bluestore_debug_inject_read_err\", "
+      "\"val\": [\"" + string(value) + "\"]}",
+      {}, &outbl, &outs);
+  };
+  ASSERT_EQ(0, set_inject_read_err("true"));
+  ASSERT_EQ(0, rados.osd_command(primary,
+    "{\"prefix\": \"injectdataerr\", \"pool\": \"" + pool_name +
+    "\", \"objname\": \"" + ns + "/" + oid + "\"}",
+    {}, &outbl, &outs));
+
+  auto op = new_op();
+  cls_cas_chunk_create_or_get_ref(*op, ref2, bl, true);
+  int r = io.operate(oid, op);
+  ASSERT_EQ(0, set_inject_read_err("false"));
+  ASSERT_EQ(0, r);
+  bufferlist t;
+  ASSERT_EQ(bl.length(), io.read(oid, t, 0, 0));
+  ASSERT_TRUE(t.contents_equal(bl));
+  ASSERT_EQ(0, io.remove(oid));
 }
 
 INSTANTIATE_TEST_SUITE_P(, TestClsCas,
