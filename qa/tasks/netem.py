@@ -10,6 +10,7 @@ from paramiko import SSHException
 import socket
 import time
 import gevent
+import gevent.event
 import argparse
 
 log = logging.getLogger(__name__)
@@ -234,6 +235,9 @@ def task(ctx, config):
 
     if config.get('dst_client') is not None:
         dst = config.get('dst_client')
+        if isinstance(dst, list):
+            # one role, as in the examples above
+            (dst,) = dst
         (host,) = ctx.cluster.only(dst).remotes.keys()
 
     for role in config.get('clients', None):
