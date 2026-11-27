@@ -435,6 +435,42 @@ function TEST_ec_object_attr_read_error() {
     delete_erasure_coded_pool $poolname
 }
 
+# The primary recovers its own shard of an optimized EC pool, so it asks one
+# shard for the object's attributes and omap header with the data. That
+# shard's object info does not decode: it must answer EIO without the data,
+# and the primary takes the attributes from another shard.
+function TEST_ec_recovery_corrupt_object_info() {
+    local dir=$1
+    local objname=myobject
+
+    setup_osds 7 || return 1
+
+    local poolname=pool-jerasure
+    create_erasure_coded_pool $poolname 3 2 || return 1
+    ceph osd pool set $poolname allow_ec_optimizations true || return 1
+    wait_for_clean || return 1
+
+    # shards 1 and 2 hold no attributes; the recovery read of shard 0
+    # takes them from shard 3
+    local -a osds=($(get_osds $poolname $objname))
+    local primary_osd=${osds[0]}
+    kill_daemons $dir TERM osd.${primary_osd} >&2 < /dev/null || return 1
+
+    rados_put $dir $poolname $objname || return 1
+
+    echo -n corrupt > $dir/BAD_OI
+    _objectstore_tool_nowait $dir ${osds[3]} $objname set-attr _ $dir/BAD_OI \
+        || return 1
+
+    activate_osd $dir ${primary_osd} || return 1
+    wait_for_clean || return 1
+    grep -q "corrupt object info attribute for .*$objname" $dir/log || return 1
+
+    rados_get $dir $poolname $objname || return 1
+
+    delete_erasure_coded_pool $poolname
+}
+
 # Test recovery the first k copies aren't all available
 function TEST_ec_single_recovery_error() {
     local dir=$1
