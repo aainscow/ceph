@@ -216,6 +216,7 @@ inline namespace v14_2_0 {
     bool is_safe_and_cb() __attribute__ ((deprecated));
     int get_return_value();
     int get_version() __attribute__ ((deprecated));
+    /// The version of the operation's object; see IoCtx::get_last_version().
     uint64_t get_version64();
     void release();
     AioCompletionImpl *pc;
@@ -1139,6 +1140,8 @@ inline namespace v14_2_0 {
     int hit_set_get(uint32_t hash, AioCompletion *c, time_t stamp,
 		    bufferlist *pbl);
 
+    /// The version of the last object read or written through this IoCtx.
+    /// Each write to an object changes its version.
     uint64_t get_last_version();
 
     int aio_read(const std::string& oid, AioCompletion *c,
@@ -1499,6 +1502,16 @@ inline namespace v14_2_0 {
     int application_metadata_list(const std::string& app_name,
                                   std::map<std::string, std::string> *values);
 
+    /**
+     * Stop reads asking the OSD for the object version, when b is true.
+     *
+     * By default every read asks for it, so that get_last_version() and
+     * AioCompletion::get_version64() return it. On an erasure-coded pool with
+     * EC optimizations, that can add a read from the primary OSD to a read
+     * with OPERATION_BALANCE_READS or OPERATION_LOCALIZE_READS. When b is
+     * true, reads report the version as UINT64_MAX; writes still report the
+     * object's version.
+     */
     void set_no_version_on_read(bool b);
 
   private:

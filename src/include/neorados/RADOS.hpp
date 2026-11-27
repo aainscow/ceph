@@ -1393,6 +1393,10 @@ private:
 public:
 
 
+  /// If objver is not null, it is set to the object's version. On an
+  /// erasure-coded pool with EC optimizations, asking for the version can add
+  /// a read from the primary OSD to a balanced or localized read, so pass
+  /// objver only when the version is needed.
   template<boost::asio::completion_token_for<Op::Signature> CompletionToken>
   auto execute(Object o, IOContext ioc, ReadOp op,
 	       ceph::buffer::list* bl,

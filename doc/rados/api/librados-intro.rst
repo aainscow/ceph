@@ -1091,6 +1091,31 @@ the ``LARGE_OMAP_OBJECTS`` health warning for an object with more than 200,000
 keys or more than 1 GiB of omap values. See :ref:`health-checks`.
 
 
+Object Versions
+===============
+
+Each write to an object gives it a new version number. After an operation, the
+client can get the version of the object that the operation used: from
+:c:func:`rados_get_last_version()` or :c:func:`rados_aio_get_version()` in C,
+from ``IoCtx::get_last_version()`` or ``AioCompletion::get_version64()`` in
+C++, and from ``Ioctx.get_last_version()`` in Python. An operation that asserts
+a version, such as one built with :c:func:`rados_write_op_assert_version()`,
+fails if the object's version is different.
+
+Librados asks the OSD for the version on every read, whether or not the
+application uses it. On an erasure-coded pool with :ref:`EC optimizations
+<rados_ops_erasure_coding_optimizations>` enabled, a read with
+``LIBRADOS_OPERATION_BALANCE_READS`` or ``LIBRADOS_OPERATION_LOCALIZE_READS``
+goes to the OSDs that store the data, and asking for the version can add a
+read from the primary OSD. On a pool over zones, the primary OSD can be in
+another zone. Replicated pools do not need the primary OSD for the version.
+
+A C++ application whose reads do not need the version can call
+``IoCtx::set_no_version_on_read(true)``. Reads through that I/O context then
+report the version as ``UINT64_MAX``, and writes still report the object's
+version. The C and Python APIs have no such call.
+
+
 
 .. _user ID: ../../operations/user-management#command-line-usage
 .. _CAPS: ../../operations/user-management#authorization-capabilities

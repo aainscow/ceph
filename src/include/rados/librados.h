@@ -1496,7 +1496,11 @@ CEPH_RADOS_API int rados_ioctx_snap_get_stamp(rados_ioctx_t io, rados_snap_t id,
  * Return the version of the last object read or written to.
  *
  * This exposes the internal version number of the last object read or
- * written via this io context
+ * written via this io context. Each write to an object changes its version.
+ *
+ * Every read asks the OSD for the version. On an erasure-coded pool with
+ * EC optimizations, that can add a read from the primary OSD to a read with
+ * LIBRADOS_OPERATION_BALANCE_READS or LIBRADOS_OPERATION_LOCALIZE_READS.
  *
  * @param io the io context to check
  * @returns last read or written object version

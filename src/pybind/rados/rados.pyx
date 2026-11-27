@@ -3584,7 +3584,10 @@ returned %d, but should return zero on success." % (self.name, ret))
         Return the version of the last object read or written to.
 
         This exposes the internal version number of the last object read or
-        written via this io context
+        written via this io context. Each write to an object changes its
+        version. Every read asks the OSD for the version, which on an
+        erasure-coded pool with EC optimizations can add a read from the
+        primary OSD to a balanced or localized read.
 
         :returns: version of the last object used
         """
