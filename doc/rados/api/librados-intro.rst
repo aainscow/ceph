@@ -1071,9 +1071,10 @@ I/O Rate
 Writes to an object always go through its primary OSD. Reads do too, unless
 the client sets the ``LIBRADOS_OPERATION_BALANCE_READS`` or
 ``LIBRADOS_OPERATION_LOCALIZE_READS`` flag on the read operation. On
-replicated pools these flags let a replica serve the read. Since Umbrella,
-``LIBRADOS_OPERATION_BALANCE_READS`` on an erasure-coded pool sends the read
-to the shard that stores the data.
+erasure-coded pools with :ref:`EC optimizations
+<rados_ops_erasure_coding_optimizations>` enabled, these flags send the read to
+the OSDs that store the data. On replicated pools they let a replica serve the
+read.
 
 To scale I/O, spread frequently accessed data across many objects. The
 :ref:`read balancer <read_balancer>` and :ref:`primary affinity

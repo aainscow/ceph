@@ -1998,12 +1998,11 @@ operation decides which zone each data shard is read from
 
 A client gets these reads only when all of these hold: it sets the read flag, per operation or
 with ``rados_replica_read_policy`` ``localize`` or ``balance`` (with both flags, split and
-direct reads use ``LOCALIZE_READS``); for ``LOCALIZE_READS`` it has a ``crush_location``; the
-pool has the ``split_reads`` flag, which the Monitor sets on replicated and FastEC pools that
-are not Crimson pools, from ``require_osd_release`` Umbrella; and the pool has no cache or dedup
-tier. Snapshot reads, zero-length reads and unsupported operation types are not split. For
-example, a client in the Primary's zone that sets ``CEPH_OSD_FLAG_LOCALIZE_READS`` reads from
-that zone only:
+direct reads use ``LOCALIZE_READS``); the pool has the ``split_reads`` flag, which the Monitor
+sets on replicated and FastEC pools that are not Crimson pools, from ``require_osd_release``
+Umbrella; and the pool has no cache or dedup tier. Snapshot reads, zero-length reads and
+unsupported operation types are not split. For example, a client in the Primary's zone that sets
+``CEPH_OSD_FLAG_LOCALIZE_READS`` reads from that zone only:
 
 .. mermaid::
 
@@ -2043,9 +2042,8 @@ that zone only:
 
    A missing OSD is ``CRUSH_ITEM_NONE``, which keeps the positions, so the shard is
    ``rel_shard + zone_index × zone_size``. The arithmetic is the same for a single-zone pool
-   (``zone_size == size``, ``zone_index == 0``), so no separate code path is needed. A read with
-   only ``LOCALIZE_READS`` set is split only when ``num_zones`` is greater than 1; on a
-   single-zone erasure coded pool it goes to the Primary.
+   (``zone_size == size``, ``zone_index == 0``), so no separate code path is needed: a read with
+   only ``LOCALIZE_READS`` set is a direct read on a single-zone erasure coded pool too.
 
 .. _ecsc-localized-reads-ceph-osd-flag-localize-reads:
 
