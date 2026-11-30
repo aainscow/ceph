@@ -331,6 +331,21 @@ TEST_P(LibRadosSplitOpPP, ShortSparseReadInMultiOp) {
   ASSERT_EQ(0, memcmp(bl.c_str(), sparse_bl.c_str(), 16));
 }
 
+// A localized read of a replicated pool that is not over zones goes whole to
+// the nearest replica.
+TEST_P(LibRadosSplitOpPP, LocalizedBigReadNotSplit) {
+  SKIP_IF_CRIMSON();
+  bufferlist bl;
+  ASSERT_NO_FATAL_FAILURE(write_pattern_object(3, 0, &bl));
+
+  ObjectReadOperation read;
+  bufferlist read_bl;
+  read.read(0, bl.length(), NULL, NULL);
+  ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "foo", &read, &read_bl,
+                                          librados::OPERATION_LOCALIZE_READS));
+  ASSERT_TRUE(read_bl.contents_equal(bl));
+}
+
 TEST_P(LibRadosSplitOpECPP, ReadWithVersion) {
   SKIP_IF_CRIMSON();
   bufferlist bl;
@@ -464,6 +479,39 @@ TEST_P(LibRadosSplitOpECPP, ReadSecondShardWithVersion) {
   ObjectReadOperation read;
   read.read(get_ec_stripe_unit(), get_ec_stripe_unit(), NULL, NULL);
   ASSERT_TRUE(AssertOperateWithSplitOp(0, 2, "foo", &read, &bl, balanced_read_flags));
+}
+
+// A localized read of an EC pool is a direct read, as a balanced one is, when
+// the pool is not over zones too.
+TEST_P(LibRadosSplitOpECPP, LocalizedReads) {
+  SKIP_IF_CRIMSON();
+  const uint64_t chunk_size = get_ec_stripe_unit();
+  bufferlist bl = make_pattern_bl(2 * chunk_size);
+  ObjectWriteOperation write1;
+  write1.write(0, bl);
+  ASSERT_TRUE(AssertOperateWithoutSplitOp(0, "foo", &write1));
+
+  ensure_log_committed("foo", 0, bl.length());
+
+  const int localize_flags = split_ops ? librados::OPERATION_LOCALIZE_READS : 0;
+  ioctx.set_no_version_on_read(true);
+  {
+    ObjectReadOperation read;
+    bufferlist read_bl;
+    read.read(chunk_size, chunk_size, NULL, NULL);
+    ASSERT_TRUE(AssertOperateWithSplitOp(0, "foo", &read, &read_bl, localize_flags));
+    bufferlist expected;
+    expected.substr_of(bl, chunk_size, chunk_size);
+    ASSERT_TRUE(read_bl.contents_equal(expected));
+  }
+  {
+    ObjectReadOperation read;
+    bufferlist read_bl;
+    read.read(0, bl.length(), NULL, NULL);
+    ASSERT_TRUE(AssertOperateWithSplitOp(0, 2, "foo", &read, &read_bl, localize_flags));
+    ASSERT_TRUE(read_bl.contents_equal(bl));
+  }
+  ioctx.set_no_version_on_read(false);
 }
 
 // A class method's cls_cxx_read() must return the object's data, not the data
