@@ -1035,7 +1035,7 @@ bool validate_operations(Objecter::Op *op, const pg_pool_t *pi, bool is_erasure,
  *
  * This function performs a multi-stage validation to determine if an operation
  * can be split across multiple OSDs for improved read performance:
- * 1. Validates operation flags (BALANCE_READS required, no WRITE flag)
+ * 1. Validates operation flags (BALANCE_READS or LOCALIZE_READS, no WRITE flag)
  * 2. For replicated pools, rejects if min_split_replica_read_size is 0 (splitting disabled)
  * 3. Validates operation types and read size constraints
  *
@@ -1372,13 +1372,15 @@ bool SplitOp::create(Objecter::Op *op, Objecter &objecter,
 }
 
 bool SplitOp::validate_flags(const pg_pool_t *pi, int flags, CephContext *cct) {
-  // Only a multi-zone pool splits a localized read; other localized reads go
-  // to the nearest replica, chosen by _calc_target().
+  // A localized read of an EC pool is always a direct read. A replicated pool
+  // splits one only over zones; otherwise it goes to the nearest replica,
+  // chosen by _calc_target().
   bool localize = (flags & CEPH_OSD_FLAG_LOCALIZE_READS) &&
-                  pi->get_num_zones() > 1;
+                  (pi->is_erasure() || pi->get_num_zones() > 1);
   if (!(flags & CEPH_OSD_FLAG_BALANCE_READS) && !localize) {
     ldout(cct, DBG_LVL) << __func__ << " REJECT: Neither BALANCE_READS nor "
-                        << "multi-zone LOCALIZE_READS set" << dendl;
+                        << "LOCALIZE_READS on an EC or multi-zone pool set"
+                        << dendl;
     return false;
   }
 

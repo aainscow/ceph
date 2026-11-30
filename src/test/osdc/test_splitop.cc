@@ -158,7 +158,7 @@ osdc_opvec reads(std::initializer_list<std::pair<uint64_t, uint64_t>> extents) {
 // SplitOp::validate_flags() is a public static method that checks whether a
 // combination of operation flags and pool properties permits a split read.
 // It rejects operations that:
-//   - lack BALANCE_READS, and LOCALIZE_READS on a multi-zone pool
+//   - lack BALANCE_READS, and LOCALIZE_READS on an EC or multi-zone pool
 //   - are flagged as WRITE
 //   - target a Crimson pool
 // ===========================================================================
@@ -194,12 +194,17 @@ TEST_F(TestValidateFlags, LocalizeReadsAcceptedMultiZone)
     &ec_zones_pool, CEPH_OSD_FLAG_LOCALIZE_READS, cct));
 }
 
-// On a single-zone pool LOCALIZE_READS alone must not split: the read goes
-// to the nearest replica instead.
-TEST_F(TestValidateFlags, LocalizeReadsRejectedSingleZone)
+// LOCALIZE_READS alone is sufficient for an EC pool over one zone.
+TEST_F(TestValidateFlags, LocalizeReadsAcceptedSingleZoneEC)
 {
-  EXPECT_FALSE(SplitOp::validate_flags(
+  EXPECT_TRUE(SplitOp::validate_flags(
     &ec_pool, CEPH_OSD_FLAG_LOCALIZE_READS, cct));
+}
+
+// On a single-zone replicated pool LOCALIZE_READS alone must not split: the
+// read goes to the nearest replica instead.
+TEST_F(TestValidateFlags, LocalizeReadsRejectedSingleZoneReplica)
+{
   EXPECT_FALSE(SplitOp::validate_flags(
     &rep_pool, CEPH_OSD_FLAG_LOCALIZE_READS, cct));
 }
