@@ -1,0 +1,20 @@
+tasks:
+- install:
+    extra_system_packages:
+      deb:
+      - qemu-system-x86
+      - flex
+      - bison
+      - bc
+      - cpio
+      - libelf-dev
+      - libssl-dev
+      rpm:
+      - qemu-kvm
+      - flex
+      - bison
+      - bc
+      - cpio
+      - elfutils-libelf-devel
+      - openssl-devel
+- ceph:

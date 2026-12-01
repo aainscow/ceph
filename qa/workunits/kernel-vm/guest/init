@@ -1,0 +1,44 @@
+#!/bin/bash
+# PID 1 of the guest.  The host appends a cpio with this file as /init,
+# /kvt/env, /kvt/lib.sh and /kvt/cmd to the base initramfs.  /kvt/cmd is
+# sourced in a subshell, then the guest powers off.
+#
+# Console lines the host reads:
+#   KVT-INIT uptime=<s>         init started
+#   KVT-CMD-START uptime=<s>    network up, command starting
+#   KVT-MARK <text>             kc_mark, for the host to wait on
+#   KVT-EXIT rc=<n> uptime=<s>  command finished
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /proc /sys /dev /tmp /run /mnt
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+exec < /dev/console > /dev/console 2>&1
+mount -t debugfs debugfs /sys/kernel/debug
+mount -t tmpfs tmpfs /tmp
+
+kvt_uptime() { cut -d' ' -f1 /proc/uptime; }
+echo "KVT-INIT uptime=$(kvt_uptime) kernel=$(uname -r)"
+
+. /kvt/env
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+
+# ttyS1 carries lines from the host (kvt_vm_send), read by kc_wait_host
+stty -F /dev/ttyS1 raw -echo 2>/dev/null
+exec 9< /dev/ttyS1
+
+. /kvt/lib.sh
+
+echo "KVT-CMD-START uptime=$(kvt_uptime)"
+(
+    cd /
+    . /kvt/cmd
+)
+rc=$?
+sync
+echo "KVT-EXIT rc=$rc uptime=$(kvt_uptime)"
+echo o > /proc/sysrq-trigger
+sleep 60

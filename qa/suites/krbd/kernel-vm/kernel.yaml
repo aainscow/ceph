@@ -1,0 +1,7 @@
+# The kernel under test: any commit of any ceph-client repository.  It is
+# built on the client node and booted in a VM, so the node keeps its kernel.
+overrides:
+  workunit:
+    env:
+      KVT_KERNEL_REPO: https://github.com/ceph/ceph-client.git
+      KVT_KERNEL_REF: testing
