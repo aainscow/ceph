@@ -114,7 +114,8 @@ kvt_initrd_base() {
         sha256sum cmp head tail cut tr sort uniq wc seq date stat truncate od
         tee env timeout grep sed awk mount umount dmesg blockdev ip stty find
         xargs basename dirname expr touch chmod ps df du mktemp uname"
-    local want="fio xfs_io mkfs.ext4 fallocate hexdump fsx strace"
+    local want="setfattr getfattr fio xfs_io mkfs.ext4 fallocate hexdump fsx
+        strace python3"
 
     KVT_INITRD_BASE=$KVT_CACHE/base.cpio.gz
     [ -f "$KVT_INITRD_BASE" ] && return 0
@@ -315,16 +316,20 @@ kvt_keep_op_history() {
         --osd_op_history_duration=3600 > /dev/null
 }
 
-# kvt_ec_pool <pool> <k> <m> [stripe_unit]: an EC pool with overwrites and
-# EC optimizations (what direct and split reads need), failure domain osd.
+# kvt_ec_pool <pool> <k> <m> [stripe_unit] [application] [pg_num]: an EC
+# pool with overwrites and EC optimizations (what direct and split reads
+# need), failure domain osd.  The chunk size is 4096 unless given, so a
+# test's offsets mean the same on every cluster.
 kvt_ec_pool() {
-    local pool=$1 k=$2 m=$3 su=${4:-}
+    local pool=$1 k=$2 m=$3 su=${4:-4096} app=${5:-rbd} pgs=${6:-8}
     ceph osd erasure-code-profile set "kvt-$pool" k="$k" m="$m" \
-        crush-failure-domain=osd ${su:+stripe_unit=$su} > /dev/null
-    ceph osd pool create "$pool" 8 8 erasure "kvt-$pool" > /dev/null
+        crush-failure-domain=osd stripe_unit="$su" > /dev/null
+    ceph osd pool create "$pool" "$pgs" "$pgs" erasure "kvt-$pool" > /dev/null
     ceph osd pool set "$pool" allow_ec_overwrites true > /dev/null
     ceph osd pool set "$pool" allow_ec_optimizations true > /dev/null
-    ceph osd pool application enable "$pool" rbd > /dev/null
+    ceph osd pool application enable "$pool" "$app" > /dev/null
+    ceph osd pool ls detail | grep "'$pool'" | grep -q split_reads ||
+        kvt_die "pool $pool lacks the split_reads flag: this Ceph offers clients no EC direct reads"
 }
 
 # kvt_rep_pool <pool> [size]
@@ -366,7 +371,7 @@ import json, re, sys
 osd, prefix = sys.argv[1], sys.argv[2]
 for op in json.load(sys.stdin).get("ops", []):
     d = op.get("description", "")
-    m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*\]).* ([a-z_+]+) e\d+", d)
+    m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*?\]).* ([a-z_+]+) e\d+", d)
     if m:
         print(osd, m.group(1), m.group(3), m.group(2).replace(" ", "_"))
 ' "$osd" "$prefix"
@@ -424,6 +429,30 @@ kvt_rbd_pool() {
     ceph osd pool ls | grep -qx rbd && return 0
     ceph osd pool create rbd 8 8 replicated > /dev/null
     rbd pool init rbd
+}
+
+# kvt_fs: the name of the file system the tests use (KVT_FS, or the first).
+kvt_fs() {
+    [ -n "${KVT_FS:-}" ] && { echo "$KVT_FS"; return 0; }
+    ceph fs ls -f json | python3 -c '
+import json, sys
+fs = json.load(sys.stdin)
+if not fs:
+    sys.exit(1)
+print(fs[0]["name"])' || kvt_die "no CephFS file system in this cluster"
+}
+
+# kvt_fs_ec_pool <pool> <k> <m> [stripe_unit]: an optimized EC pool added to
+# the file system as a data pool.  A guest puts a directory on it with
+#   setfattr -n ceph.dir.layout.pool -v <pool> /mnt/<dir>
+kvt_fs_ec_pool() {
+    kvt_ec_pool "$1" "$2" "$3" "${4:-4096}" cephfs
+    ceph fs add_data_pool "$(kvt_fs)" "$1" > /dev/null
+}
+
+kvt_fs_pool_rm() {
+    ceph fs rm_data_pool "$(kvt_fs)" "$1" > /dev/null 2>&1 || true
+    kvt_pool_rm "$1"
 }
 
 # kvt_fail <text>: a failed check; the test goes on and ends with kvt_end.

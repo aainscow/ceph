@@ -7,14 +7,14 @@
 # as it moves.  When the migration is done the host resizes the image; the
 # guest only sees the new size if its watch on the image header moved too.
 #
-# KVT_MIG_SRC is the source pool: rep (default) or ec for an optimized EC
+# The argument is the source pool: rep (default), or ec for an optimized EC
 # data pool.  KVT_MIG_ARGS are the arguments of "ceph osd pool migrate".
 set -e
 . "$(dirname "$0")/lib.sh"
 kvt_setup
 
 src=kvt-mig
-kind=${KVT_MIG_SRC:-rep}
+kind=${1:-rep}
 k=${KVT_EC_K:-4} m=${KVT_EC_M:-2}
 read -r -a margs <<< "${KVT_MIG_ARGS:---pg_num 8}"
 

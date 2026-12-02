@@ -4,3 +4,4 @@ tasks:
       client.0:
       - kernel-vm/build.sh
       - kernel-vm/selftest.sh
+      - kernel-vm/cleanup.sh
