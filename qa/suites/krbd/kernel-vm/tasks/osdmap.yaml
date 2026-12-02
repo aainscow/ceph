@@ -1,0 +1,14 @@
+overrides:
+  ceph:
+    conf:
+      global:
+        enable experimental unrecoverable data corrupting features: poolmigration
+tasks:
+- workunit:
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_osdmap_decode.sh
+      - kernel-vm/t_primary_first.sh
+      - kernel-vm/t_upmap_primary.sh
+      - kernel-vm/cleanup.sh
