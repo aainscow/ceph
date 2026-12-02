@@ -1,0 +1,25 @@
+overrides:
+  ceph:
+    conf:
+      global:
+        enable experimental unrecoverable data corrupting features: poolmigration
+    log-ignorelist:
+    # norecover holds the migrations still; writes to the object a PG
+    # migrates next wait meanwhile
+    - \(OSDMAP_FLAGS\)
+    - \(SLOW_OPS\)
+    - slow request
+    # objects that move between pools or PGs
+    - \(PG_DEGRADED\)
+    - \(OBJECT_MISPLACED\)
+    - \(PG_AVAILABILITY\)
+tasks:
+- workunit:
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_migration_reads.sh rep
+      - kernel-vm/t_migration_reads.sh ec
+      - kernel-vm/t_migration_reads.sh rep1
+      - kernel-vm/t_migration_reads.sh ec1
+      - kernel-vm/cleanup.sh

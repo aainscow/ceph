@@ -1,0 +1,26 @@
+overrides:
+  ceph:
+    conf:
+      global:
+        enable experimental unrecoverable data corrupting features: poolmigration
+    log-ignorelist:
+    # the target pool is over its quota on purpose; norecover holds the
+    # migration still in the "mid" runs
+    - \(POOL_FULL\)
+    - is full \(reached quota
+    - \(OSDMAP_FLAGS\)
+    - \(SLOW_OPS\)
+    - slow request
+    # objects that move between pools or PGs
+    - \(PG_DEGRADED\)
+    - \(OBJECT_MISPLACED\)
+tasks:
+- workunit:
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_migration_full_target.sh hold done
+      - kernel-vm/t_migration_full_target.sh abort done
+      - kernel-vm/t_migration_full_target.sh hold mid
+      - kernel-vm/t_migration_full_target.sh abort mid
+      - kernel-vm/cleanup.sh
