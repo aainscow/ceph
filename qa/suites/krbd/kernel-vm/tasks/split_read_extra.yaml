@@ -1,0 +1,14 @@
+overrides:
+  ceph:
+    log-ignorelist:
+    # pools created and removed by the tests
+    - \(PG_AVAILABILITY\)
+tasks:
+- workunit:
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_split_read_layout.sh
+      - kernel-vm/t_fs_read_buffers.sh
+      - kernel-vm/t_split_read_timeout.sh
+      - kernel-vm/cleanup.sh
