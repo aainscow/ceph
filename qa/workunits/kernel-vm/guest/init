@@ -40,5 +40,6 @@ echo "KVT-CMD-START uptime=$(kvt_uptime)"
 rc=$?
 sync
 echo "KVT-EXIT rc=$rc uptime=$(kvt_uptime)"
+sleep 1
 echo o > /proc/sysrq-trigger
 sleep 60

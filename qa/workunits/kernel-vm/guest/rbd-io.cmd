@@ -6,6 +6,8 @@
 #   OPTS   map options, e.g. ms_mode=crc,read_from_replica=balance
 #   MB     MiB to write (default 16)
 #   KEEP   non-empty: leave the image mapped (for later commands)
+#   PAUSE  non-empty: after the write, print KVT-MARK WRITTEN and wait for
+#          a line from the host before reading
 # Prints RBD-IO OK, or RBD-IO FAIL <reason> lines; exits 0 only if all passed.
 MB=${MB:-16}
 fail=0
@@ -17,6 +19,10 @@ kc_rbd_map "${SPEC%%/*}" "${SPEC#*/}" "$OPTS" || { rio_fail "map rc=$?"; return 
 dd if=/dev/urandom of=/tmp/w bs=1M count="$MB" 2>/dev/null
 dd if=/tmp/w of="$KC_RBD_DEV" bs=1M count="$MB" oflag=direct 2>/dev/null ||
     rio_fail "write"
+if [ -n "$PAUSE" ]; then
+    kc_mark WRITTEN
+    kc_wait_host 900 > /dev/null || { rio_fail "nothing from the host"; return 1; }
+fi
 dd if="$KC_RBD_DEV" of=/tmp/r bs=1M count="$MB" iflag=direct 2>/dev/null ||
     rio_fail "read"
 w=$(md5sum < /tmp/w | cut -d' ' -f1)

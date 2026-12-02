@@ -3,6 +3,7 @@ tasks:
     extra_system_packages:
       deb:
       - qemu-system-x86
+      - iptables
       - flex
       - bison
       - bc
@@ -11,6 +12,7 @@ tasks:
       - libssl-dev
       rpm:
       - qemu-kvm
+      - iptables-nft
       - flex
       - bison
       - bc

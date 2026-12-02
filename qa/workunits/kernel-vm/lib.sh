@@ -17,6 +17,8 @@ KVT_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${KVT_TIMEOUT:=900}"
 : "${KVT_NAME:=admin}"
 : "${KVT_ACCEL:=}"
+: "${KVT_LOGLEVEL:=5}"
+KVT_VMS=
 
 # Kernel log lines that fail a run, whatever the guest command returned.
 KVT_SPLAT='WARNING: |BUG: |KASAN: |UBSAN: |Oops: |general protection fault|kernel BUG at|Kernel panic|blocked for more than|possible circular locking|possible recursive locking|suspicious RCU usage|refcount_t: |list_(add|del) corruption|unreferenced object'
@@ -41,11 +43,26 @@ kvt_kernel_fetch() {
         KVT_SRC=$KVT_CACHE/src
         mkdir -p "$KVT_SRC"
         [ -d "$KVT_SRC/.git" ] || git -C "$KVT_SRC" init -q
-        git -C "$KVT_SRC" fetch -q --depth 1 "$KVT_KERNEL_REPO" "$KVT_KERNEL_REF" ||
-            kvt_die "cannot fetch $KVT_KERNEL_REF from $KVT_KERNEL_REPO"
-        git -C "$KVT_SRC" checkout -q -f FETCH_HEAD
+        # once: a branch that moves during a job must not change the kernel
+        if [ "$(cat "$KVT_CACHE/fetched" 2>/dev/null)" != "$KVT_KERNEL_REPO $KVT_KERNEL_REF" ]; then
+            git -C "$KVT_SRC" fetch -q --depth 1 "$KVT_KERNEL_REPO" "$KVT_KERNEL_REF" ||
+                kvt_die "cannot fetch $KVT_KERNEL_REF from $KVT_KERNEL_REPO"
+            git -C "$KVT_SRC" checkout -q -f FETCH_HEAD
+            echo "$KVT_KERNEL_REPO $KVT_KERNEL_REF" > "$KVT_CACHE/fetched"
+        fi
     fi
     KVT_SHA=$(git -C "$KVT_SRC" rev-parse --short=12 HEAD 2>/dev/null) || KVT_SHA=local
+}
+
+# kvt_kernel_has <ERE>: the kernel under test has this in its Ceph sources.
+# For a test to say that a feature is missing, not that it is broken.
+kvt_kernel_has() {
+    grep -rqE -- "$1" "$KVT_SRC/include/linux/ceph" "$KVT_SRC/net/ceph"
+}
+
+kvt_need_direct_reads() {
+    kvt_kernel_has CEPH_OSD_FLAG_EC_DIRECT_READ ||
+        kvt_die "kernel $KVT_SHA has no EC direct reads"
 }
 
 # Build bzImage for KVT_SRC.  Sets KVT_BUILD and KVT_KERNEL.
@@ -53,6 +70,8 @@ kvt_kernel_build() {
     local frags f opt
     [ "$(uname -m)" = x86_64 ] || kvt_die "only x86_64 is supported"
     KVT_BUILD=$KVT_CACHE/build-$KVT_SHA-$KVT_FLAVOUR
+    [ -z "${KVT_CONFIG_EXTRA:-}" ] ||
+        KVT_BUILD=$KVT_BUILD-$(cat $KVT_CONFIG_EXTRA | md5sum | cut -c1-8)
     KVT_KERNEL=$KVT_BUILD/arch/x86/boot/bzImage
     [ -f "$KVT_BUILD/kvt-built" ] && return 0
 
@@ -115,7 +134,7 @@ kvt_initrd_base() {
         tee env timeout grep sed awk mount umount dmesg blockdev ip stty find
         xargs basename dirname expr touch chmod ps df du mktemp uname"
     local want="setfattr getfattr fio xfs_io mkfs.ext4 fallocate hexdump fsx
-        strace python3"
+        strace"
 
     KVT_INITRD_BASE=$KVT_CACHE/base.cpio.gz
     [ -f "$KVT_INITRD_BASE" ] && return 0
@@ -182,14 +201,17 @@ _kvt_sq() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
 # kvt_vm_start <vm> <command file>... [VAR=value...]
 # Boots a guest in the background.  A command file is a path, or a name
 # under guest/; several are run one after the other.  VAR=value pairs are
-# set in the guest before the commands run.
+# set in the guest before the commands run.  The guest's console is
+# $KVT_OUT/<vm>/console; its initramfs, which holds the key, stays in the
+# cache.
 kvt_vm_start() {
-    local vm=$1 d=$KVT_OUT/$1 a f accel
+    local vm=$1 d=$KVT_OUT/$1 r=$KVT_CACHE/run/$1 a f accel
     shift
-    rm -rf "$d"
-    mkdir -p "$d/run/kvt"
-    cp "$KVT_HOME/guest/init" "$d/run/init"
-    cp "$KVT_HOME/guest/lib.sh" "$d/run/kvt/lib.sh"
+    rm -rf "$d" "$r"
+    mkdir -p "$d" "$r/root/kvt"
+    cp "$KVT_HOME/guest/init" "$r/root/init"
+    chmod 755 "$r/root/init"
+    cp "$KVT_HOME/guest/lib.sh" "$r/root/kvt/lib.sh"
     {
         echo "KVT_MON_V1=$(_kvt_sq "$KVT_MON_V1")"
         echo "KVT_MON_V2=$(_kvt_sq "$KVT_MON_V2")"
@@ -197,41 +219,44 @@ kvt_vm_start() {
         echo "KVT_SECRET=$(_kvt_sq "$KVT_SECRET")"
         echo "KVT_FSID=$(_kvt_sq "$KVT_FSID")"
         echo "KVT_MS_MODE=$(_kvt_sq "${KVT_MS_MODE:-}")"
-    } > "$d/run/kvt/env"
-    : > "$d/run/kvt/cmd"
+    } > "$r/root/kvt/env"
+    : > "$r/root/kvt/cmd"
     for a in "$@"; do
         case "$a" in
             [A-Za-z_]*=*)
-                echo "${a%%=*}=$(_kvt_sq "${a#*=}")" >> "$d/run/kvt/env" ;;
+                echo "${a%%=*}=$(_kvt_sq "${a#*=}")" >> "$r/root/kvt/env" ;;
             *)
                 f=$a
                 [ -f "$f" ] || f=$KVT_HOME/guest/$a
                 [ -f "$f" ] || kvt_die "no command file $a"
-                cat "$f" >> "$d/run/kvt/cmd" ;;
+                cat "$f" >> "$r/root/kvt/cmd" ;;
         esac
     done
-    (cd "$d/run" && find . -mindepth 1 | cpio -o -H newc -R 0:0 --quiet) |
-        gzip > "$d/run.cpio.gz"
-    cat "$KVT_INITRD_BASE" "$d/run.cpio.gz" > "$d/initrd"
-    mkfifo "$d/ctl.in" "$d/ctl.out"
+    (cd "$r/root" && find . -mindepth 1 | cpio -o -H newc -R 0:0 --quiet) |
+        gzip > "$r/run.cpio.gz"
+    cat "$KVT_INITRD_BASE" "$r/run.cpio.gz" > "$r/initrd"
+    mkfifo "$r/ctl.in" "$r/ctl.out"
 
+    # QEMU takes the first accelerator that works
     if [ "${KVT_ACCEL:-kvm}" = kvm ] && [ -w /dev/kvm ]; then
-        accel=(-accel kvm -cpu host)
+        accel=(-accel kvm -accel tcg,thread=multi -cpu max)
     else
         accel=(-accel tcg,thread=multi -cpu max)
     fi
     (
+        set +e +o pipefail
         timeout -k 10 "$KVT_TIMEOUT" "$KVT_QEMU" "${accel[@]}" -M q35 \
             -smp "$KVT_SMP" -m "$KVT_MEM" \
             -display none -vga none -monitor none -no-reboot \
-            -serial stdio -chardev "pipe,id=ctl,path=$d/ctl" -serial chardev:ctl \
-            -kernel "$KVT_KERNEL" -initrd "$d/initrd" \
-            -append "console=ttyS0 panic=-1 loglevel=7 ${KVT_APPEND:-}" \
+            -serial stdio -chardev "pipe,id=ctl,path=$r/ctl" -serial chardev:ctl \
+            -kernel "$KVT_KERNEL" -initrd "$r/initrd" \
+            -append "console=ttyS0 panic=-1 loglevel=$KVT_LOGLEVEL ${KVT_APPEND:-}" \
             -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
             < /dev/null 2>&1 | sed -u 's/\r//' > "$d/console"
         echo "${PIPESTATUS[0]}" > "$d/qemu.rc"
-    ) &
-    echo $! > "$d/pid"
+    ) > "$d/runner.log" 2>&1 &
+    echo $! > "$r/pid"
+    KVT_VMS="$KVT_VMS $vm"
     kvt_log "$vm: started (${accel[1]}), console $d/console"
 }
 
@@ -257,13 +282,25 @@ kvt_vm_wait_mark() {
 # kvt_vm_send <vm> <line>: a line for the guest's kc_wait_host.
 kvt_vm_send() {
     kvt_vm_running "$1" || { kvt_log "$1: not running"; return 1; }
-    timeout 10 bash -c 'echo "$1" > "$2"' _ "$2" "$KVT_OUT/$1/ctl.in"
+    timeout 10 bash -c 'echo "$1" > "$2"' _ "$2" "$KVT_CACHE/run/$1/ctl.in"
 }
 
 # kvt_vm_kill <vm>: power the guest off under its feet.
 kvt_vm_kill() {
-    pkill -P "$(cat "$KVT_OUT/$1/pid")" -x timeout 2>/dev/null
-    wait "$(cat "$KVT_OUT/$1/pid")" 2>/dev/null
+    local pid
+    pid=$(cat "$KVT_CACHE/run/$1/pid" 2>/dev/null) || return 0
+    pkill -P "$pid" -x timeout 2>/dev/null
+    while kvt_vm_running "$1" && kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+    return 0
+}
+
+# kvt_vm_kill_all: every guest of this test that still runs.  First thing
+# in a test's cleanup, before the pools under the guests go.
+kvt_vm_kill_all() {
+    local vm
+    for vm in $KVT_VMS; do
+        kvt_vm_running "$vm" && kvt_vm_kill "$vm"
+    done
     return 0
 }
 
@@ -272,8 +309,9 @@ kvt_vm_kill() {
 # passed but the kernel logged one of KVT_SPLAT (KVT_SPLAT_OK: a regex of
 # such lines that a test expects).
 kvt_vm_wait() {
-    local vm=$1 d=$KVT_OUT/$1 rc qrc splat
-    wait "$(cat "$d/pid")" 2>/dev/null
+    local vm=$1 d=$KVT_OUT/$1 rc qrc splat pid
+    pid=$(cat "$KVT_CACHE/run/$1/pid")
+    while kvt_vm_running "$vm" && kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
     qrc=$(cat "$d/qemu.rc" 2>/dev/null)
     rc=$(sed -n 's/.*KVT-EXIT rc=\([0-9]*\).*/\1/p' "$d/console" | head -1)
     if [ -z "$rc" ]; then
@@ -347,21 +385,57 @@ kvt_pool_rm() {
 # kvt_image <meta pool> <image> <size> [data pool]: prints the prefix of the
 # image's data objects.
 kvt_image() {
-    rbd create --size "$3" ${4:+--data-pool "$4"} "$1/$2"
-    rbd info "$1/$2" | sed -n 's/.*block_name_prefix: //p'
+    local prefix
+    rbd create --size "$3" ${4:+--data-pool "$4"} "$1/$2" || return 1
+    prefix=$(rbd info "$1/$2" | sed -n 's/.*block_name_prefix: //p')
+    [ -n "$prefix" ] || return 1
+    echo "$prefix"
+}
+
+# kvt_settle <pool> [seconds]: write to every PG of the pool, so that the
+# shards hear that the writes before this committed and serve direct reads
+# of them.  See kvt_osd_ops.
+kvt_settle() {
+    rados -p "$1" bench "${2:-2}" write -b 4096 -t 8 --no-cleanup > /dev/null 2>&1 ||
+        kvt_die "cannot write filler to pool $1"
+}
+
+# kvt_settle_start <pool> / kvt_settle_stop: the same all the time, for a
+# test whose guest writes and reads at once.
+kvt_settle_start() {
+    ( while :; do
+          rados -p "$1" bench 5 write -b 4096 -t 2 --no-cleanup > /dev/null 2>&1 || sleep 1
+      done ) &
+    KVT_SETTLE_PID=$!
+}
+
+kvt_settle_stop() {
+    [ -n "${KVT_SETTLE_PID:-}" ] || return 0
+    pkill -P "$KVT_SETTLE_PID" 2>/dev/null
+    kill "$KVT_SETTLE_PID" 2>/dev/null
+    wait "$KVT_SETTLE_PID" 2>/dev/null
+    KVT_SETTLE_PID=
+    return 0
 }
 
 kvt_wait_clean() {
     local t=${1:-300} end
     end=$(( $(date +%s) + t ))
-    until ceph pg stat | grep -qE '^[0-9]+ pgs: [0-9]+ active\+clean;'; do
+    until ceph pg stat -f json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["pg_summary"]
+clean = sum(x["num"] for x in s["num_pg_by_state"] if x["name"].startswith("active+clean"))
+sys.exit(0 if clean == s["num_pgs"] else 1)'; do
         [ "$(date +%s)" -lt "$end" ] || { kvt_log "not clean after ${t}s"; ceph -s >&2; return 1; }
         sleep 2
     done
 }
 
 # kvt_osd_ops <object prefix>: the client ops on those objects that each OSD
-# remembers, one per line: "<osd> <object> <flags> <ops>".
+# remembers, one per line: "<osd> <object> <flags> <ops> served|bounced".
+# A shard that cannot serve a read yet (it has not heard that the object's
+# last write committed) bounces it with EAGAIN before starting on it; the
+# op is in its history all the same, with its flags.
 kvt_osd_ops() {
     local prefix=$1 osd
     for osd in $(ceph osd ls); do
@@ -371,9 +445,11 @@ import json, re, sys
 osd, prefix = sys.argv[1], sys.argv[2]
 for op in json.load(sys.stdin).get("ops", []):
     d = op.get("description", "")
-    m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*?\]).* ([a-z_+]+) e\d+", d)
+    m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*\]) snapc .* ([a-z_+]+) e\d+", d)
     if m:
-        print(osd, m.group(1), m.group(3), m.group(2).replace(" ", "_"))
+        ev = [e.get("event") for e in op.get("type_data", {}).get("events", [])]
+        print(osd, m.group(1), m.group(3), m.group(2).replace(" ", "_"),
+              "served" if "started" in ev else "bounced")
 ' "$osd" "$prefix"
     done
 }
@@ -382,13 +458,15 @@ for op in json.load(sys.stdin).get("ops", []):
 # back.  The daemon keeps running; clients see the same maps as for a
 # stopped OSD.
 kvt_osd_down() {
-    ceph osd add-noup "$1" > /dev/null
+    # an OSD marked down too often in a short time gives up and exits
+    ceph tell "osd.$1" injectargs --osd_max_markdown_count=1000 > /dev/null 2>&1 || true
+    ceph osd set-group noup "osd.$1" > /dev/null
     ceph osd down "$1" > /dev/null
 }
 
 kvt_osd_up() {
     local t=${2:-120} end
-    ceph osd rm-noup "$1" > /dev/null
+    ceph osd unset-group noup "osd.$1" > /dev/null
     end=$(( $(date +%s) + t ))
     until ceph osd dump | grep -qE "^osd\.$1 up "; do
         [ "$(date +%s)" -lt "$end" ] || { kvt_log "osd.$1 not up after ${t}s"; return 1; }
@@ -410,10 +488,13 @@ for o in json.load(sys.stdin)["osds"]:
             print(ip.strip("[]"), port)' "$1"
 }
 
+KVT_CUTS=
 kvt_osd_cut() {
     local ip port
     while read -r ip port; do
-        sudo iptables -I OUTPUT -p tcp -d "$ip" --dport "$port" -j DROP
+        sudo iptables -I OUTPUT -p tcp -d "$ip" --dport "$port" -j DROP ||
+            kvt_die "cannot add a packet filter rule (iptables)"
+        KVT_CUTS="$KVT_CUTS $ip:$port"
     done < <(_kvt_osd_addrs "$1")
 }
 
@@ -422,6 +503,16 @@ kvt_osd_mend() {
     while read -r ip port; do
         sudo iptables -D OUTPUT -p tcp -d "$ip" --dport "$port" -j DROP 2>/dev/null || true
     done < <(_kvt_osd_addrs "$1")
+}
+
+# kvt_osd_mend_all: every cut this test made, whatever the OSDs' addresses
+# are now.  For a test's cleanup.
+kvt_osd_mend_all() {
+    local a
+    for a in $KVT_CUTS; do
+        sudo iptables -D OUTPUT -p tcp -d "${a%:*}" --dport "${a##*:}" -j DROP 2>/dev/null || true
+    done
+    KVT_CUTS=
 }
 
 # The replicated pool that holds image headers.

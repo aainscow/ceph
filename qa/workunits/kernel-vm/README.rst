@@ -18,6 +18,10 @@ A run fails when the guest's commands fail, when the guest does not finish
 in time, or when its kernel logs a warning, a BUG, or a KASAN, lockdep or
 similar report.
 
+The tests of EC direct reads and of pool migration need a kernel and a Ceph
+that have them; on a kernel without the feature a test says so and fails.
+The node's own kernel is not used: schedule the suite with ``-k none``.
+
 Requirements
 ============
 
@@ -38,8 +42,9 @@ Settings
 Environment variables, set under ``workunit: env:`` in a suite:
 
 ``KVT_KERNEL_REPO``, ``KVT_KERNEL_REF``
-    The kernel under test: a branch, tag or commit of a repository.
-    Default: ``testing`` of https://github.com/ceph/ceph-client.git.
+    The kernel under test: a branch, a tag or a commit (its full id) of a
+    repository.  Default: ``testing`` of
+    https://github.com/ceph/ceph-client.git.  It is fetched once per job.
 ``KVT_KERNEL_SRC``
     A kernel tree on the node, used as it is in place of a fetch.
 ``KVT_FLAVOUR``
@@ -50,6 +55,9 @@ Environment variables, set under ``workunit: env:`` in a suite:
 ``KVT_MEM``, ``KVT_SMP``, ``KVT_TIMEOUT``
     Guest memory in MiB (2048), CPUs (2), and seconds before a guest is
     stopped (900).
+``KVT_LOGLEVEL``
+    The guest console's log level (5: warnings and worse, which is what
+    fails a run; 7 adds libceph's own messages).
 ``KVT_JOBS``
     Parallel jobs of the kernel build (all CPUs).
 ``KVT_CACHE``, ``KVT_OUT``
@@ -80,12 +88,20 @@ The host side sources ``lib.sh`` and calls ``kvt_setup``.  Then:
     ``kc_mark``.
 ``kvt_vm_send <vm> <line>``
     A line for the guest, which reads it with ``kc_wait_host``.
-``kvt_vm_kill <vm>``
-    Stop a guest under its feet, as a client that dies.
+``kvt_vm_kill <vm>``, ``kvt_vm_kill_all``
+    Stop a guest under its feet, as a client that dies; and every guest
+    that still runs, which a test's cleanup does first.
 ``kvt_osd_ops <object prefix>``
-    The ops on those objects that each OSD remembers, with their flags.
-    This is how a test shows that a read was direct (``ec_direct_read``)
-    and which OSD served it.
+    The ops on those objects that each OSD remembers, with their flags and
+    whether the OSD started on them.  This is how a test shows that a read
+    was direct (``ec_direct_read``), which OSD got it, and that the shard
+    served it.
+``kvt_settle <pool>``, ``kvt_settle_start <pool>``, ``kvt_settle_stop``
+    Write filler to every PG of a pool.  A shard of an optimized EC pool
+    serves reads of an object only after the next write to its PG; before
+    that it bounces them and the client reads through the primary.  A test
+    that wants direct reads served settles the pool between its writes and
+    its reads.
 ``kvt_osd_down``, ``kvt_osd_up``, ``kvt_osd_cut``, ``kvt_osd_mend``
     An OSD down in the map, and an OSD that the guests cannot reach while
     the map says it is up.

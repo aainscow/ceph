@@ -6,8 +6,12 @@
 # device size to change: the host resizes the image once the migration is
 # done, and the kernel only sees that if the header object's watch followed
 # the migration.
+# With HOSTCTL set the guest waits for a line from the host after MIG-READY
+# and runs cycles until the host sends another, so that the loop covers the
+# migration however long it takes; without it, CYCLES cycles.
 # Prints MIG-CYCLE <n> OK|FAIL, MIG-RESIZE OK|TIMEOUT, MIG OK|FAIL.
-# Variables: SPEC pool/image, OPTS map options, OBJS, CYCLES, WAIT_RESIZE.
+# Variables: SPEC pool/image, OPTS map options, OBJS, CYCLES, HOSTCTL,
+# WAIT_RESIZE.
 OBJS=${OBJS:-48}
 BLK=${BLK:-65536}
 CYCLES=${CYCLES:-8}
@@ -43,8 +47,11 @@ i=0
 while [ $i -lt "$OBJS" ]; do mig_write $i || mfail=1; i=$((i + 1)); done
 echo "MIG-READY uptime=$(cut -d' ' -f1 /proc/uptime)"
 
+if [ -n "$HOSTCTL" ]; then
+    kc_wait_host 1800 > /dev/null || { echo "MIG FAIL nothing from the host"; return 1; }
+fi
 c=1
-while [ $c -le "$CYCLES" ]; do
+while :; do
     cf=0
     i=0
     while [ $i -lt "$OBJS" ]; do mig_verify $i || cf=1; i=$((i + 1)); done
@@ -61,6 +68,11 @@ while [ $c -le "$CYCLES" ]; do
         mfail=1
     fi
     c=$((c + 1))
+    if [ -n "$HOSTCTL" ]; then
+        read -r -t 0.1 -u 9 _l && break
+    else
+        [ $c -le "$CYCLES" ] || break
+    fi
 done
 echo "MIG-LOOP-DONE uptime=$(cut -d' ' -f1 /proc/uptime)"
 
