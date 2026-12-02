@@ -433,6 +433,8 @@ sys.exit(0 if clean == s["num_pgs"] else 1)'; do
 
 # kvt_osd_ops <object prefix>: the client ops on those objects that each OSD
 # remembers, one per line: "<osd> <object> <flags> <ops> served|bounced".
+# Flags the OSD has no name for show as "???": the kernel's sub-reads of a
+# split read carry two of its own.
 # A shard that cannot serve a read yet (it has not heard that the object's
 # last write committed) bounces it with EAGAIN before starting on it; the
 # op is in its history all the same, with its flags.
@@ -445,7 +447,7 @@ import json, re, sys
 osd, prefix = sys.argv[1], sys.argv[2]
 for op in json.load(sys.stdin).get("ops", []):
     d = op.get("description", "")
-    m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*\]) snapc .* ([a-z_+]+) e\d+", d)
+    m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*\]) snapc .* ([a-z_+?]+) e\d+", d)
     if m:
         ev = [e.get("event") for e in op.get("type_data", {}).get("events", [])]
         print(osd, m.group(1), m.group(3), m.group(2).replace(" ", "_"),

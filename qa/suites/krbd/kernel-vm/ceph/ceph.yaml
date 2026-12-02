@@ -4,6 +4,7 @@ tasks:
       deb:
       - qemu-system-x86
       - iptables
+      - attr
       - flex
       - bison
       - bc
@@ -13,6 +14,7 @@ tasks:
       rpm:
       - qemu-kvm
       - iptables-nft
+      - attr
       - flex
       - bison
       - bc

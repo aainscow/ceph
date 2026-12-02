@@ -38,6 +38,8 @@ echo "KVT-CMD-START uptime=$(kvt_uptime)"
     . /kvt/cmd
 )
 rc=$?
+# a mount left behind would be an MDS session for the cluster to evict
+umount /mnt 2>/dev/null
 sync
 echo "KVT-EXIT rc=$rc uptime=$(kvt_uptime)"
 sleep 1
