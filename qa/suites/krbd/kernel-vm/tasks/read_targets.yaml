@@ -1,0 +1,26 @@
+overrides:
+  ceph:
+    log-ignorelist:
+    - overall HEALTH_
+    - \(OSD_DOWN\)
+    - \(OSD_FLAGS\)
+    - \(OSDMAP_FLAGS\)
+    - \(PG_
+    - \(OBJECT_
+    - \(POOL_APP_NOT_ENABLED\)
+    - \(POOL_PG_NUM_NOT_POWER_OF_TWO\)
+    - \(CACHE_POOL_NO_HIT_SET\)
+    - \(POOL_MIGRAT
+    - \(SLOW_OPS\)
+    - but it is still running
+    - wrongly marked me down
+tasks:
+- workunit:
+    timeout: 6h
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_read_balance_localize.sh
+      - kernel-vm/t_read_interval.sh
+      - kernel-vm/t_read_resend.sh
+      - kernel-vm/cleanup.sh
