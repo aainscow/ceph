@@ -1,0 +1,25 @@
+overrides:
+  ceph:
+    conf:
+      global:
+        mon warn on pool no app: false
+        ms die on skipped message: false
+        osd pool default pg autoscale mode: off
+      client:
+        rbd default features: 37
+      osd:
+        osd shutdown pgref assert: true
+    log-ignorelist:
+      - overall HEALTH_
+      - \(OSD_DOWN\)
+      - \(OSD_HOST_DOWN\)
+      - \(OSD_ROOT_DOWN\)
+      - \(OSDMAP_FLAGS\)
+      - \(PG_AVAILABILITY\)
+      - \(PG_DEGRADED\)
+      - \(OBJECT_DEGRADED\)
+      - \(SLOW_OPS\)
+      - Reduced data availability
+      - Degraded data redundancy
+      - osds down
+      - noout flag

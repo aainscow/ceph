@@ -1,0 +1,26 @@
+# A kernel client's requests to PGs of an optimized EC pool that have a
+# primary-first pg_temp with the primary off shard 0 (osd.0 stopped, noout).
+tasks:
+- install:
+- ceph:
+- workunit:
+    clients:
+      client.0:
+        - rbd/krbd_ec_primary_first.sh
+    env:
+      PF_STEP: setup
+- ceph.stop: [osd.0]
+- workunit:
+    clients:
+      client.0:
+        - rbd/krbd_ec_primary_first.sh
+    env:
+      PF_STEP: io
+- ceph.restart:
+    daemons: [osd.0]
+    wait-for-healthy: false
+    wait-for-osds-up: true
+- exec:
+    client.0:
+      - ceph osd unset noout
+- ceph.healthy:
