@@ -9663,6 +9663,12 @@ int OSDMonitor::prepare_new_pool(string& name,
       pi->peering_crush_bucket_count = osdmap.degraded_stretch_mode;
       pi->min_size = pi->min_size / 2;
     }
+  } else if (num_zones > 1) {
+    pi->peering_crush_bucket_count = num_zones;
+    pi->peering_crush_bucket_target = num_zones;
+    pi->peering_crush_bucket_barrier =
+      osdmap.crush->get_type_id(zone_failure_domain);
+    pi->peering_crush_mandatory_member = CRUSH_ITEM_NONE;
   }
   // enabled only once every check has passed, so a failed create changes nothing
   bool stretch_mons = false;
