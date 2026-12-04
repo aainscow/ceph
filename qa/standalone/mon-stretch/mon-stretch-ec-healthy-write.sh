@@ -550,4 +550,86 @@ function TEST_healthy_3zone_ec_full_stripe_overwrite() {
     echo "PASS: 3-zone 32 KiB object middle 8 KiB full-stripe overwrite"
 }
 
+function TEST_healthy_3zone_ec_partial_stripe_overwrite() {
+    local dir=$1
+    local pool=ec-three-zone-partial-overwrite
+    local object=three-zone-partial-overwrite
+    local pgid
+    local stripe_width=8192
+    local stripe_unit=4096
+    local overwrite_offset=$stripe_width
+    local evidence_dir="$PWD/out/three-zone-partial-stripe-overwrite-evidence"
+    mkdir -p "$evidence_dir"
+
+    three_zone_cluster "$dir" || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-three-partial-overwrite-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-erasure ec-three-partial-overwrite-rule \
+        ec-three-partial-overwrite-profile --num_zones 3 || return 1
+    ceph osd pool create "$pool" erasure ec-three-partial-overwrite-profile \
+        ec-three-partial-overwrite-rule --num_zones 3 --pg_num 1 --pgp_num 1 \
+        || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    printf '%*s' "$stripe_unit" '' | tr ' ' A > "$dir/chunk-A"
+    printf '%*s' "$stripe_unit" '' | tr ' ' B > "$dir/chunk-B"
+    printf '%*s' "$stripe_unit" '' | tr ' ' C > "$dir/chunk-C"
+    printf '%*s' "$stripe_unit" '' | tr ' ' D > "$dir/chunk-D"
+    printf '%*s' "$stripe_unit" '' | tr ' ' E > "$dir/chunk-E"
+    printf '%*s' "$stripe_unit" '' | tr ' ' F > "$dir/chunk-F"
+    printf '%*s' "$stripe_unit" '' | tr ' ' G > "$dir/chunk-G"
+    printf '%*s' "$stripe_unit" '' | tr ' ' H > "$dir/chunk-H"
+    cat "$dir/chunk-A" "$dir/chunk-B" \
+        "$dir/chunk-C" "$dir/chunk-D" \
+        "$dir/chunk-E" "$dir/chunk-F" \
+        "$dir/chunk-G" "$dir/chunk-H" \
+        > "$dir/initial-object"
+    rados -p "$pool" put "$object" "$dir/initial-object" || return 1
+
+    pgid=$(get_pg "$pool" "$object")
+    test -n "$pgid" || return 1
+
+    printf '%*s' "$stripe_unit" '' | tr ' ' X > "$dir/partial-X"
+    rados -p "$pool" put "$object" "$dir/partial-X" \
+        --offset "$overwrite_offset" || return 1
+    cat "$dir/chunk-A" "$dir/chunk-B" \
+        "$dir/partial-X" "$dir/chunk-D" \
+        "$dir/chunk-E" "$dir/chunk-F" \
+        "$dir/chunk-G" "$dir/chunk-H" \
+        > "$dir/expected-object"
+
+    rados -p "$pool" get "$object" "$dir/read-object" || return 1
+    cmp "$dir/expected-object" "$dir/read-object" || return 1
+    test "$(stat -c %s "$dir/read-object")" = 32768 || return 1
+
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    ceph osd map "$pool" "$object" -f json |
+        tee "$evidence_dir/osd-map.json"
+    grep -R -E -n \
+        'handle_zone_replicate|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpRead|MOSDECSubOpWriteReply|MOSDECSubOpReadReply' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/initial-object "$dir"/expected-object \
+        "$dir"/read-object "$evidence_dir"/
+
+    echo "PASS: 3-zone 32 KiB object 4 KiB middle partial-stripe overwrite"
+}
+
 main mon-stretch-ec-healthy-write "$@"
