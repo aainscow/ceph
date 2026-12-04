@@ -8,7 +8,11 @@ function run() {
     export CEPH_MON_B="127.0.0.1:7561"
     export CEPH_MON_C="127.0.0.1:7562"
     export CEPH_MON="$CEPH_MON_A,$CEPH_MON_B,$CEPH_MON_C"
-    run_stretch_tests "$@"
+    if [[ -n "${CEPH_TEST:-}" ]]; then
+        run_stretch_tests "$@" "$CEPH_TEST"
+    else
+        run_stretch_tests "$@"
+    fi
 }
 
 function TEST_healthy_2zone_ec_write() {
@@ -382,6 +386,96 @@ function TEST_healthy_2zone_ec_partial_stripe_overwrite() {
     ceph -s
 
     echo "PASS: 32 KiB object 4 KiB middle partial-stripe overwrite"
+}
+
+function three_zone_cluster() {
+    local dir=$1
+    local osd
+
+    run_mon "$dir" a --public-addr "$CEPH_MON_A" || return 1
+    run_mon "$dir" b --public-addr "$CEPH_MON_B" || return 1
+    run_mon "$dir" c --public-addr "$CEPH_MON_C" || return 1
+    wait_for_quorum 300 3 || return 1
+    run_mgr "$dir" x || return 1
+
+    for osd in $(seq 0 8); do
+        run_osd "$dir" "$osd" || return 1
+    done
+
+    ceph mon set_location a datacenter=dc1 || return 1
+    ceph mon set_location b datacenter=dc2 || return 1
+    ceph mon set_location c datacenter=dc3 || return 1
+
+    for dc in dc1 dc2 dc3; do
+        ceph osd crush add-bucket "$dc" datacenter || return 1
+        ceph osd crush move "$dc" root=default || return 1
+    done
+
+    for osd in $(seq 0 8); do
+        host=host$osd
+        dc=dc$((osd / 3 + 1))
+        ceph osd crush add-bucket "$host" host || return 1
+        ceph osd crush move "$host" datacenter="$dc" || return 1
+        ceph osd crush set osd.$osd 1.0 host="$host" || return 1
+    done
+    ceph config set osd osd_crush_update_on_start false || return 1
+}
+
+function TEST_healthy_3zone_ec_write() {
+    local dir=$1
+    local pool=ec-three-zone
+    local object=three-zone-object
+    local pgid
+    local evidence_dir="$PWD/out/three-zone-write-evidence"
+    mkdir -p "$evidence_dir"
+
+    three_zone_cluster "$dir" || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-three-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-erasure ec-three-rule \
+        ec-three-profile --num_zones 3 || return 1
+    ceph osd pool create "$pool" erasure ec-three-profile \
+        ec-three-rule --num_zones 3 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    dd if=/dev/urandom of="$dir/test-data" bs=4096 count=2 status=none \
+        || return 1
+    rados -p "$pool" put "$object" "$dir/test-data" || return 1
+    rados -p "$pool" get "$object" "$dir/read-data" || return 1
+    cmp "$dir/test-data" "$dir/read-data" || return 1
+
+    pgid=$(get_pg "$pool" "$object")
+    test -n "$pgid" || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    ceph osd map "$pool" "$object" -f json |
+        tee "$evidence_dir/osd-map.json"
+
+    grep -R -E -n \
+        'handle_zone_replicate|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpWriteReply' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/test-data "$dir"/read-data \
+        "$evidence_dir"/
+
+    echo "PASS: healthy 8 KiB EC 2+1 three-zone write/read round trip"
 }
 
 main mon-stretch-ec-healthy-write "$@"
