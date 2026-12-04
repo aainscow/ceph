@@ -1,0 +1,34 @@
+# A kernel client's I/O to pools on CRUSH MSR rules (squid and later): an
+# optimized EC 4+2 data pool on an msr_indep rule over 3 of 4 hosts with 2
+# OSDs in each, and a replicated pool on an msr_firstn rule, before and after
+# an OSD stops.
+tasks:
+- install:
+- ceph:
+- workunit:
+    clients:
+      client.0:
+        - rbd/krbd_msr.sh
+    env:
+      MSR_STEP: setup
+- workunit:
+    clients:
+      client.0:
+        - rbd/krbd_msr.sh
+    env:
+      MSR_STEP: io
+- ceph.stop: [osd.2]
+- workunit:
+    clients:
+      client.0:
+        - rbd/krbd_msr.sh
+    env:
+      MSR_STEP: io
+- ceph.restart:
+    daemons: [osd.2]
+    wait-for-healthy: false
+    wait-for-osds-up: true
+- exec:
+    client.0:
+      - ceph osd unset noout
+- ceph.healthy:
