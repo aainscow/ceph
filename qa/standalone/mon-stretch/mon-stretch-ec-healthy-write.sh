@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+
+source "$CEPH_ROOT/qa/standalone/ceph-helpers.sh"
+source "$CEPH_ROOT/qa/standalone/mon-stretch/mon-stretch-helpers.sh"
+
+function run() {
+    export CEPH_MON_A="127.0.0.1:7560" # git grep '\<7560\>' : use a unique port
+    export CEPH_MON_B="127.0.0.1:7561"
+    export CEPH_MON_C="127.0.0.1:7562"
+    export CEPH_MON="$CEPH_MON_A,$CEPH_MON_B,$CEPH_MON_C"
+    run_stretch_tests "$@"
+}
+
+function TEST_healthy_2zone_ec_write() {
+    local dir=$1
+    local pool=ec-stretch
+    local object=test-object
+    local pgid
+    local osd
+    local evidence_dir="$PWD/out/healthy-write-evidence"
+    mkdir -p "$evidence_dir"
+
+    two_zone_cluster "$dir" 3 || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-profile plugin=isa k=2 m=1 stripe_unit=4096 \
+        || return 1
+    ceph osd crush rule create-replicated stretch_replicated_rule \
+        default datacenter || return 1
+    ceph mon enable_stretch_mode c stretch_replicated_rule datacenter \
+        || return 1
+    wait_for_stretch_state 0 0 || return 1
+
+    ceph osd pool create "$pool" erasure ec-profile \
+        --num_zones 2 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    echo "=== cluster health ==="
+    ceph -s
+    ceph osd pool ls detail
+    ceph osd pool get "$pool" erasure_code_profile
+    ceph osd pool get "$pool" size
+    ceph osd pool get "$pool" num_zones
+
+    dd if=/dev/urandom of="$dir/test-data" bs=4096 count=2 status=none \
+        || return 1
+    rados -p "$pool" put "$object" "$dir/test-data" || return 1
+    rados -p "$pool" get "$object" "$dir/read-data" || return 1
+    cmp "$dir/test-data" "$dir/read-data" || return 1
+
+    pgid=$(get_pg "$pool" "$object")
+    test -n "$pgid" || return 1
+
+    echo "=== PG $pgid ==="
+    ceph pg "$pgid" query
+    ceph pg "$pgid" query -f json | jq \
+        '.' \
+        > "$dir/pg-active-clean.json" || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    echo "=== deep scrub ==="
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    echo "=== object placement ==="
+    ceph osd map "$pool" "$object" -f json |
+        tee "$dir/osd-map.json"
+    ceph osd map "$pool" "$object"
+
+    echo "=== per-zone acting set ==="
+    for osd in $(ceph osd map "$pool" "$object" -f json |
+        jq -r '.acting[]'); do
+        zone=$(ceph osd find "$osd" -f json |
+            jq -r '.crush_location.datacenter')
+        echo "osd.$osd zone=$zone"
+    done
+
+    echo "=== per-shard store evidence ==="
+    for osd in $(ceph osd map "$pool" "$object" -f json |
+        jq -r '.acting[]'); do
+        objectstore_tool "$dir" "$osd" "$object" get-bytes \
+            "$dir/shard-osd.$osd" || return 1
+        sha256sum "$dir/shard-osd.$osd"
+    done
+
+    echo "=== zone-primary trace ==="
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite' \
+        "$dir"/osd.*.log 2>/dev/null \
+        > "$evidence_dir/zone-primary-trace.log" || true
+    cat "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/pg-active-clean.json "$dir"/osd-map.json \
+        "$dir"/inconsistent-objects.json "$evidence_dir"/
+    cp -a "$dir"/test-data "$dir"/read-data "$dir"/shard-osd.* \
+        "$evidence_dir"/
+
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+    ceph -s
+
+    echo "PASS: healthy 8 KiB EC 2+1 write/read round trip"
+}
+
+main mon-stretch-ec-healthy-write "$@"
