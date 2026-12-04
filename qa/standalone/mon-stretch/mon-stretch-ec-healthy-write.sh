@@ -632,4 +632,46 @@ function TEST_healthy_3zone_ec_partial_stripe_overwrite() {
     echo "PASS: 3-zone 32 KiB object 4 KiB middle partial-stripe overwrite"
 }
 
+function TEST_healthy_3zone_ec_rados_bench() {
+    local dir=$1
+    local pool=ec-three-zone-bench
+    local evidence_dir="$PWD/out/three-zone-rados-bench-evidence"
+    mkdir -p "$evidence_dir"
+
+    three_zone_cluster "$dir" || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-three-bench-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-erasure ec-three-bench-rule \
+        ec-three-bench-profile --num_zones 3 || return 1
+    ceph osd pool create "$pool" erasure ec-three-bench-profile \
+        ec-three-bench-rule --num_zones 3 --pg_num 1 --pgp_num 1 \
+        || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    timeout 90 rados -p "$pool" bench 30 write \
+        -b 4096 -t 16 --no-cleanup \
+        --run-name r2-3zone |
+        tee "$evidence_dir/rados-bench.log" || return 1
+
+    wait_for_clean || return 1
+    ceph -s | tee "$evidence_dir/ceph-status.txt"
+
+    grep -R -E -n \
+        'MOSDECZoneReplicate|handle_zone_replicate|MOSDECSubOpWrite|MOSDECSubOpWriteReply' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+
+    echo "PASS: 3-zone 30-second 4 KiB rados bench"
+}
+
 main mon-stretch-ec-healthy-write "$@"
