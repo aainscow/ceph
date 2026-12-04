@@ -110,4 +110,84 @@ function TEST_healthy_2zone_ec_write() {
     echo "PASS: healthy 8 KiB EC 2+1 write/read round trip"
 }
 
+function TEST_healthy_2zone_ec_sequential_writes() {
+    local dir=$1
+    local pool=ec-stretch-sequential
+    local object
+    local i
+    local pgid
+    local evidence_dir="$PWD/out/sequential-write-evidence"
+    mkdir -p "$evidence_dir"
+
+    two_zone_cluster "$dir" 3 || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-sequential-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-replicated sequential_replicated_rule \
+        default datacenter || return 1
+    ceph mon enable_stretch_mode c sequential_replicated_rule datacenter \
+        || return 1
+    wait_for_stretch_state 0 0 || return 1
+
+    ceph osd pool create "$pool" erasure ec-sequential-profile \
+        --num_zones 2 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    echo "=== sequential write cluster health ==="
+    ceph -s
+    ceph osd pool ls detail
+
+    for i in $(seq 0 3); do
+        object="sequential-object-$i"
+        dd if=/dev/urandom of="$dir/$object.write" \
+            bs=4096 count=2 status=none || return 1
+        rados -p "$pool" put "$object" "$dir/$object.write" || return 1
+        rados -p "$pool" get "$object" "$dir/$object.read" || return 1
+        cmp "$dir/$object.write" "$dir/$object.read" || return 1
+        echo "PASS: sequential write $i ($object)"
+    done
+
+    object="sequential-same-object"
+    for i in $(seq 0 3); do
+        dd if=/dev/urandom of="$dir/$object.$i.write" \
+            bs=4096 count=2 status=none || return 1
+        rados -p "$pool" put "$object" "$dir/$object.$i.write" || return 1
+        rados -p "$pool" get "$object" "$dir/$object.$i.read" || return 1
+        cmp "$dir/$object.$i.write" "$dir/$object.$i.read" || return 1
+        echo "PASS: same-object sequential write $i ($object)"
+    done
+
+    pgid=$(get_pg "$pool" "$object")
+    test -n "$pgid" || return 1
+
+    echo "=== sequential PG $pgid ==="
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    echo "=== sequential deep scrub ==="
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+    ceph -s
+
+    echo "PASS: 4 writes to different objects and 4 full-stripe writes to 1 object"
+}
+
 main mon-stretch-ec-healthy-write "$@"
