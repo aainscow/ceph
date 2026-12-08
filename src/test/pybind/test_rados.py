@@ -996,7 +996,10 @@ class TestIoctx(object):
         assert(loops <= 10)
 
         eq(retval[0], payload)
-        eq(sys.getrefcount(comp), 2)
+        # Only comp refers to the completion: compare with an object that
+        # only a local refers to, as Python 3.14 counts one fewer reference.
+        local_only = object()
+        eq(sys.getrefcount(comp), sys.getrefcount(local_only))
 
     @pytest.mark.wait
     def test_aio_read_wait_for_complete_and_cb(self):
@@ -1024,7 +1027,10 @@ class TestIoctx(object):
         comp.wait_for_complete_and_cb()
         assert(retval[0] is not None)
         eq(retval[0], payload)
-        eq(sys.getrefcount(comp), 2)
+        # Only comp refers to the completion: compare with an object that
+        # only a local refers to, as Python 3.14 counts one fewer reference.
+        local_only = object()
+        eq(sys.getrefcount(comp), sys.getrefcount(local_only))
 
     @pytest.mark.wait
     def test_aio_read_wait_for_complete_and_cb_error(self):
@@ -1052,7 +1058,10 @@ class TestIoctx(object):
         comp.wait_for_complete_and_cb()
         eq(None, retval[0])
         assert(comp.get_return_value() < 0)
-        eq(sys.getrefcount(comp), 2)
+        # Only comp refers to the completion: compare with an object that
+        # only a local refers to, as Python 3.14 counts one fewer reference.
+        local_only = object()
+        eq(sys.getrefcount(comp), sys.getrefcount(local_only))
 
     def test_lock(self):
         self.ioctx.lock_exclusive("foo", "lock", "locker", "desc_lock",
