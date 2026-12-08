@@ -388,6 +388,573 @@ function TEST_healthy_2zone_ec_partial_stripe_overwrite() {
     echo "PASS: 32 KiB object 4 KiB middle partial-stripe overwrite"
 }
 
+function TEST_healthy_2zone_ec_rados_model() {
+    local dir=$1
+    local pool=ec-stretch-rados-model
+    local pgid
+    local evidence_dir="$PWD/out/two-zone-rados-model-evidence"
+    mkdir -p "$evidence_dir"
+
+    two_zone_cluster "$dir" 3 || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-rados-model-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-replicated rados_model_replicated_rule \
+        default datacenter || return 1
+    ceph mon enable_stretch_mode c rados_model_replicated_rule datacenter \
+        || return 1
+    wait_for_stretch_state 0 0 || return 1
+
+    ceph osd pool create "$pool" erasure ec-rados-model-profile \
+        --num_zones 2 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    timeout 300 ceph_test_rados \
+        --pool "$pool" \
+        --objects 32 \
+        --max-ops 200 \
+        --max-in-flight 1 \
+        --size 1048576 \
+        --min-stride-size 4096 \
+        --max-stride-size 8192 \
+        --no-omap \
+        --timestamps \
+        --op write 100 \
+        --op read 100 |
+        tee "$evidence_dir/ceph-test-rados.log" || return 1
+
+    wait_for_clean || return 1
+    ceph -s | tee "$evidence_dir/ceph-status.txt"
+
+    pgid=$(ceph pg ls-by-pool "$pool" -f json |
+        jq -r '.pg_stats[0].pgid') || return 1
+    test -n "$pgid" || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" --format=json |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpRead' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+
+    echo "PASS: 2-zone 200-op ceph_test_rados EC overwrite workload"
+}
+
+function concurrent_rados_writes() {
+    local pool=$1
+    local oid1=$2
+    local offset1=$3
+    local file1=$4
+    local oid2=$5
+    local offset2=$6
+    local file2=$7
+    local log=$8
+
+    python3 "$CEPH_ROOT/qa/standalone/mon-stretch/concurrent-rados-writes.py" \
+        --pool "$pool" \
+        --oid1 "$oid1" --offset1 "$offset1" --file1 "$file1" \
+        --oid2 "$oid2" --offset2 "$offset2" --file2 "$file2" \
+        --log "$log"
+}
+
+function TEST_healthy_2zone_ec_concurrent_partial_overwrites() {
+    local dir=$1
+    local pool=ec-stretch-concurrent-overwrite
+    local pgid
+    local stripe_unit=4096
+    local evidence_dir="$PWD/out/two-zone-concurrent-overwrite-evidence"
+    mkdir -p "$evidence_dir"
+
+    two_zone_cluster "$dir" 3 || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-concurrent-overwrite-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-replicated concurrent_overwrite_replicated_rule \
+        default datacenter || return 1
+    ceph mon enable_stretch_mode c concurrent_overwrite_replicated_rule datacenter \
+        || return 1
+    wait_for_stretch_state 0 0 || return 1
+
+    ceph osd pool create "$pool" erasure ec-concurrent-overwrite-profile \
+        --num_zones 2 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    printf '%*s' 32768 '' | tr ' ' A > "$dir/concurrent-initial"
+    printf '%*s' "$stripe_unit" '' | tr ' ' X > "$dir/concurrent-X"
+    printf '%*s' "$stripe_unit" '' | tr ' ' Y > "$dir/concurrent-Y"
+
+    echo "=== Scenario A: different objects ==="
+    concurrent_rados_writes "$pool" \
+        concurrent-object-A 0 "$dir/concurrent-X" \
+        concurrent-object-B 0 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    rados -p "$pool" get concurrent-object-A "$dir/concurrent-object-A.read" ||
+        return 1
+    rados -p "$pool" get concurrent-object-B "$dir/concurrent-object-B.read" ||
+        return 1
+    cmp "$dir/concurrent-X" "$dir/concurrent-object-A.read" || return 1
+    cmp "$dir/concurrent-Y" "$dir/concurrent-object-B.read" || return 1
+
+    echo "=== Scenario B: same object, different stripes ==="
+    rados -p "$pool" put concurrent-same-object-different \
+        "$dir/concurrent-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        concurrent-same-object-different 0 "$dir/concurrent-X" \
+        concurrent-same-object-different 16384 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    cat "$dir/concurrent-X" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=4096 count=12288 status=none) \
+        "$dir/concurrent-Y" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=20480 count=12288 status=none) \
+        > "$dir/concurrent-different.expected"
+    rados -p "$pool" get concurrent-same-object-different \
+        "$dir/concurrent-different.read" || return 1
+    cmp "$dir/concurrent-different.expected" \
+        "$dir/concurrent-different.read" || return 1
+
+    echo "=== Scenario C: same stripe, non-overlapping writes ==="
+    rados -p "$pool" put concurrent-same-stripe \
+        "$dir/concurrent-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        concurrent-same-stripe 8192 "$dir/concurrent-X" \
+        concurrent-same-stripe 12288 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    cat \
+        <(dd if="$dir/concurrent-initial" bs=1 count=8192 status=none) \
+        "$dir/concurrent-X" \
+        "$dir/concurrent-Y" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=16384 count=16384 status=none) \
+        > "$dir/concurrent-same-stripe.expected"
+    rados -p "$pool" get concurrent-same-stripe \
+        "$dir/concurrent-same-stripe.read" || return 1
+    cmp "$dir/concurrent-same-stripe.expected" \
+        "$dir/concurrent-same-stripe.read" || return 1
+
+    echo "=== Scenario D: same stripe, overlapping writes ==="
+    rados -p "$pool" put concurrent-overlap \
+        "$dir/concurrent-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        concurrent-overlap 8192 "$dir/concurrent-X" \
+        concurrent-overlap 10240 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    rados -p "$pool" get concurrent-overlap \
+        "$dir/concurrent-overlap.read" || return 1
+
+    cat \
+        <(dd if="$dir/concurrent-initial" bs=1 count=8192 status=none) \
+        <(dd if="$dir/concurrent-X" bs=1 count=2048 status=none) \
+        "$dir/concurrent-Y" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=14336 count=18432 status=none) \
+        > "$dir/concurrent-overlap.X-first.expected"
+    cat \
+        <(dd if="$dir/concurrent-initial" bs=1 count=8192 status=none) \
+        "$dir/concurrent-X" \
+        <(dd if="$dir/concurrent-Y" bs=1 skip=2048 count=2048 status=none) \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=14336 count=18432 status=none) \
+        > "$dir/concurrent-overlap.Y-first.expected"
+
+    if cmp -s "$dir/concurrent-overlap.X-first.expected" \
+        "$dir/concurrent-overlap.read"; then
+        echo "PASS: overlap serialized X then Y"
+    elif cmp -s "$dir/concurrent-overlap.Y-first.expected" \
+        "$dir/concurrent-overlap.read"; then
+        echo "PASS: overlap serialized Y then X"
+    else
+        return 1
+    fi
+
+    pgid=$(get_pg "$pool" concurrent-same-stripe)
+    test -n "$pgid" || return 1
+    wait_for_clean || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" --format=json |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpRead' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/concurrent-*.read "$dir"/concurrent-*.expected \
+        "$evidence_dir"/ 2>/dev/null || true
+
+    echo "PASS: 2-zone concurrent partial-overwrite scenarios A-D"
+}
+
+function TEST_healthy_2zone_ec_unaligned_cross_stripe_overwrites() {
+    local dir=$1
+    local pool=ec-stretch-cross-stripe
+    local pgid
+    local stripe_unit=4096
+    local stripe_width=8192
+    local evidence_dir="$PWD/out/two-zone-cross-stripe-evidence"
+    mkdir -p "$evidence_dir"
+
+    two_zone_cluster "$dir" 3 || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-cross-stripe-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-replicated cross_stripe_replicated_rule \
+        default datacenter || return 1
+    ceph mon enable_stretch_mode c cross_stripe_replicated_rule datacenter \
+        || return 1
+    wait_for_stretch_state 0 0 || return 1
+
+    ceph osd pool create "$pool" erasure ec-cross-stripe-profile \
+        --num_zones 2 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    printf '%*s' 32768 '' | tr ' ' A > "$dir/cross-stripe-initial"
+    printf '%*s' 4096 '' | tr ' ' X > "$dir/cross-stripe-X"
+    printf '%*s' 4096 '' | tr ' ' Y > "$dir/cross-stripe-Y"
+
+    echo "=== Unaligned single cross-stripe write ==="
+    rados -p "$pool" put cross-stripe-single \
+        "$dir/cross-stripe-initial" || return 1
+    rados -p "$pool" put cross-stripe-single \
+        "$dir/cross-stripe-X" --offset 6144 || return 1
+
+    cat \
+        <(dd if="$dir/cross-stripe-initial" bs=1 count=6144 status=none) \
+        <(dd if="$dir/cross-stripe-X" bs=1 count=2048 status=none) \
+        <(dd if="$dir/cross-stripe-X" bs=1 skip=2048 count=2048 status=none) \
+        <(dd if="$dir/cross-stripe-initial" bs=1 skip=10240 count=22528 status=none) \
+        > "$dir/cross-stripe-single.expected"
+    rados -p "$pool" get cross-stripe-single \
+        "$dir/cross-stripe-single.read" || return 1
+    cmp "$dir/cross-stripe-single.expected" \
+        "$dir/cross-stripe-single.read" || return 1
+
+    echo "=== Concurrent unaligned cross-stripe writes ==="
+    rados -p "$pool" put cross-stripe-concurrent \
+        "$dir/cross-stripe-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        cross-stripe-concurrent 6144 "$dir/cross-stripe-X" \
+        cross-stripe-concurrent 8192 "$dir/cross-stripe-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    rados -p "$pool" get cross-stripe-concurrent \
+        "$dir/cross-stripe-concurrent.read" || return 1
+
+    cat \
+        <(dd if="$dir/cross-stripe-initial" bs=1 count=6144 status=none) \
+        <(dd if="$dir/cross-stripe-X" bs=1 count=2048 status=none) \
+        "$dir/cross-stripe-Y" \
+        <(dd if="$dir/cross-stripe-initial" bs=1 skip=12288 count=20480 status=none) \
+        > "$dir/cross-stripe-X-first.expected"
+    cat \
+        <(dd if="$dir/cross-stripe-initial" bs=1 count=6144 status=none) \
+        "$dir/cross-stripe-X" \
+        <(dd if="$dir/cross-stripe-Y" bs=1 skip=2048 count=2048 status=none) \
+        <(dd if="$dir/cross-stripe-initial" bs=1 skip=12288 count=20480 status=none) \
+        > "$dir/cross-stripe-Y-first.expected"
+
+    if cmp -s "$dir/cross-stripe-X-first.expected" \
+        "$dir/cross-stripe-concurrent.read"; then
+        echo "PASS: cross-stripe overlap serialized X then Y"
+    elif cmp -s "$dir/cross-stripe-Y-first.expected" \
+        "$dir/cross-stripe-concurrent.read"; then
+        echo "PASS: cross-stripe overlap serialized Y then X"
+    else
+        return 1
+    fi
+
+    pgid=$(get_pg "$pool" cross-stripe-concurrent)
+    test -n "$pgid" || return 1
+    wait_for_clean || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" --format=json |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpWriteReply|MOSDECSubOpRead|MOSDECSubOpReadReply' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/cross-stripe-*.read "$dir"/cross-stripe-*.expected \
+        "$evidence_dir"/ 2>/dev/null || true
+
+    echo "PASS: 2-zone unaligned cross-stripe overwrite scenarios"
+}
+
+function TEST_healthy_3zone_ec_concurrent_partial_overwrites() {
+    local dir=$1
+    local pool=ec-three-zone-concurrent-overwrite
+    local pgid
+    local stripe_unit=4096
+    local evidence_dir="$PWD/out/three-zone-concurrent-overwrite-evidence"
+    mkdir -p "$evidence_dir"
+
+    three_zone_cluster "$dir" || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-three-concurrent-overwrite-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-erasure ec-three-concurrent-overwrite-rule \
+        ec-three-concurrent-overwrite-profile --num_zones 3 || return 1
+    ceph osd pool create "$pool" erasure ec-three-concurrent-overwrite-profile \
+        ec-three-concurrent-overwrite-rule --num_zones 3 --pg_num 1 --pgp_num 1 \
+        || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    printf '%*s' 32768 '' | tr ' ' A > "$dir/concurrent-initial"
+    printf '%*s' "$stripe_unit" '' | tr ' ' X > "$dir/concurrent-X"
+    printf '%*s' "$stripe_unit" '' | tr ' ' Y > "$dir/concurrent-Y"
+
+    echo "=== Scenario A: different objects ==="
+    concurrent_rados_writes "$pool" \
+        concurrent-object-A 0 "$dir/concurrent-X" \
+        concurrent-object-B 0 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    rados -p "$pool" get concurrent-object-A "$dir/concurrent-object-A.read" ||
+        return 1
+    rados -p "$pool" get concurrent-object-B "$dir/concurrent-object-B.read" ||
+        return 1
+    cmp "$dir/concurrent-X" "$dir/concurrent-object-A.read" || return 1
+    cmp "$dir/concurrent-Y" "$dir/concurrent-object-B.read" || return 1
+
+    echo "=== Scenario B: same object, different stripes ==="
+    rados -p "$pool" put concurrent-same-object-different \
+        "$dir/concurrent-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        concurrent-same-object-different 0 "$dir/concurrent-X" \
+        concurrent-same-object-different 16384 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    cat "$dir/concurrent-X" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=4096 count=12288 status=none) \
+        "$dir/concurrent-Y" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=20480 count=12288 status=none) \
+        > "$dir/concurrent-different.expected"
+    rados -p "$pool" get concurrent-same-object-different \
+        "$dir/concurrent-different.read" || return 1
+    cmp "$dir/concurrent-different.expected" \
+        "$dir/concurrent-different.read" || return 1
+
+    echo "=== Scenario C: same stripe, non-overlapping writes ==="
+    rados -p "$pool" put concurrent-same-stripe \
+        "$dir/concurrent-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        concurrent-same-stripe 8192 "$dir/concurrent-X" \
+        concurrent-same-stripe 12288 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    cat \
+        <(dd if="$dir/concurrent-initial" bs=1 count=8192 status=none) \
+        "$dir/concurrent-X" \
+        "$dir/concurrent-Y" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=16384 count=16384 status=none) \
+        > "$dir/concurrent-same-stripe.expected"
+    rados -p "$pool" get concurrent-same-stripe \
+        "$dir/concurrent-same-stripe.read" || return 1
+    cmp "$dir/concurrent-same-stripe.expected" \
+        "$dir/concurrent-same-stripe.read" || return 1
+
+    echo "=== Scenario D: same stripe, overlapping writes ==="
+    rados -p "$pool" put concurrent-overlap \
+        "$dir/concurrent-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        concurrent-overlap 8192 "$dir/concurrent-X" \
+        concurrent-overlap 10240 "$dir/concurrent-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    rados -p "$pool" get concurrent-overlap \
+        "$dir/concurrent-overlap.read" || return 1
+
+    cat \
+        <(dd if="$dir/concurrent-initial" bs=1 count=8192 status=none) \
+        <(dd if="$dir/concurrent-X" bs=1 count=2048 status=none) \
+        "$dir/concurrent-Y" \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=14336 count=18432 status=none) \
+        > "$dir/concurrent-overlap.X-first.expected"
+    cat \
+        <(dd if="$dir/concurrent-initial" bs=1 count=8192 status=none) \
+        "$dir/concurrent-X" \
+        <(dd if="$dir/concurrent-Y" bs=1 skip=2048 count=2048 status=none) \
+        <(dd if="$dir/concurrent-initial" bs=1 skip=14336 count=18432 status=none) \
+        > "$dir/concurrent-overlap.Y-first.expected"
+
+    if cmp -s "$dir/concurrent-overlap.X-first.expected" \
+        "$dir/concurrent-overlap.read"; then
+        echo "PASS: overlap serialized X then Y"
+    elif cmp -s "$dir/concurrent-overlap.Y-first.expected" \
+        "$dir/concurrent-overlap.read"; then
+        echo "PASS: overlap serialized Y then X"
+    else
+        return 1
+    fi
+
+    pgid=$(get_pg "$pool" concurrent-same-stripe)
+    test -n "$pgid" || return 1
+    wait_for_clean || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" --format=json |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpWriteReply|MOSDECSubOpRead|MOSDECSubOpReadReply' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/concurrent-*.read "$dir"/concurrent-*.expected \
+        "$evidence_dir"/ 2>/dev/null || true
+
+    echo "PASS: 3-zone concurrent partial-overwrite scenarios A-D"
+}
+
+function TEST_healthy_3zone_ec_unaligned_cross_stripe_overwrites() {
+    local dir=$1
+    local pool=ec-three-zone-cross-stripe
+    local pgid
+    local stripe_unit=4096
+    local evidence_dir="$PWD/out/three-zone-cross-stripe-evidence"
+    mkdir -p "$evidence_dir"
+
+    three_zone_cluster "$dir" || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+
+    ceph osd erasure-code-profile set ec-three-cross-stripe-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-erasure ec-three-cross-stripe-rule \
+        ec-three-cross-stripe-profile --num_zones 3 || return 1
+    ceph osd pool create "$pool" erasure ec-three-cross-stripe-profile \
+        ec-three-cross-stripe-rule --num_zones 3 --pg_num 1 --pgp_num 1 \
+        || return 1
+    ceph osd pool set "$pool" allow_ec_overwrites true || return 1
+    ceph osd pool set "$pool" allow_ec_optimizations true || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    printf '%*s' 32768 '' | tr ' ' A > "$dir/cross-stripe-initial"
+    printf '%*s' 4096 '' | tr ' ' X > "$dir/cross-stripe-X"
+    printf '%*s' 4096 '' | tr ' ' Y > "$dir/cross-stripe-Y"
+
+    echo "=== Unaligned single cross-stripe write ==="
+    rados -p "$pool" put cross-stripe-single \
+        "$dir/cross-stripe-initial" || return 1
+    rados -p "$pool" put cross-stripe-single \
+        "$dir/cross-stripe-X" --offset 6144 || return 1
+
+    cat \
+        <(dd if="$dir/cross-stripe-initial" bs=1 count=6144 status=none) \
+        <(dd if="$dir/cross-stripe-X" bs=1 count=2048 status=none) \
+        <(dd if="$dir/cross-stripe-X" bs=1 skip=2048 count=2048 status=none) \
+        <(dd if="$dir/cross-stripe-initial" bs=1 skip=10240 count=22528 status=none) \
+        > "$dir/cross-stripe-single.expected"
+    rados -p "$pool" get cross-stripe-single \
+        "$dir/cross-stripe-single.read" || return 1
+    cmp "$dir/cross-stripe-single.expected" \
+        "$dir/cross-stripe-single.read" || return 1
+
+    echo "=== Concurrent unaligned cross-stripe writes ==="
+    rados -p "$pool" put cross-stripe-concurrent \
+        "$dir/cross-stripe-initial" || return 1
+    concurrent_rados_writes "$pool" \
+        cross-stripe-concurrent 6144 "$dir/cross-stripe-X" \
+        cross-stripe-concurrent 8192 "$dir/cross-stripe-Y" \
+        "$evidence_dir/concurrent-submit.log" || return 1
+    rados -p "$pool" get cross-stripe-concurrent \
+        "$dir/cross-stripe-concurrent.read" || return 1
+
+    cat \
+        <(dd if="$dir/cross-stripe-initial" bs=1 count=6144 status=none) \
+        <(dd if="$dir/cross-stripe-X" bs=1 count=2048 status=none) \
+        "$dir/cross-stripe-Y" \
+        <(dd if="$dir/cross-stripe-initial" bs=1 skip=12288 count=20480 status=none) \
+        > "$dir/cross-stripe-X-first.expected"
+    cat \
+        <(dd if="$dir/cross-stripe-initial" bs=1 count=6144 status=none) \
+        "$dir/cross-stripe-X" \
+        <(dd if="$dir/cross-stripe-Y" bs=1 skip=2048 count=2048 status=none) \
+        <(dd if="$dir/cross-stripe-initial" bs=1 skip=12288 count=20480 status=none) \
+        > "$dir/cross-stripe-Y-first.expected"
+
+    if cmp -s "$dir/cross-stripe-X-first.expected" \
+        "$dir/cross-stripe-concurrent.read"; then
+        echo "PASS: cross-stripe overlap serialized X then Y"
+    elif cmp -s "$dir/cross-stripe-Y-first.expected" \
+        "$dir/cross-stripe-concurrent.read"; then
+        echo "PASS: cross-stripe overlap serialized Y then X"
+    else
+        return 1
+    fi
+
+    pgid=$(get_pg "$pool" cross-stripe-concurrent)
+    test -n "$pgid" || return 1
+    wait_for_clean || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+
+    pg_deep_scrub "$pgid" || return 1
+    rados list-inconsistent-obj "$pgid" --format=json-pretty |
+        tee "$evidence_dir/inconsistent-objects.json"
+    test "$(rados list-inconsistent-obj "$pgid" --format=json |
+        jq '.inconsistents | length')" = 0 || return 1
+
+    grep -R -E -n \
+        'handle_zone_replicate|zone_replicate_started|zone_replicate_all_committed|zone replicate all committed|MOSDECZoneReplicate|MOSDECSubOpWrite|MOSDECSubOpWriteReply|MOSDECSubOpRead|MOSDECSubOpReadReply' \
+        "$dir"/osd.*.log 2>/dev/null |
+        tee "$evidence_dir/zone-primary-trace.log"
+    test -s "$evidence_dir/zone-primary-trace.log" || return 1
+
+    cp -a "$dir"/osd.*.log "$evidence_dir"/
+    cp -a "$dir"/cross-stripe-*.read "$dir"/cross-stripe-*.expected \
+        "$evidence_dir"/ 2>/dev/null || true
+
+    echo "PASS: 3-zone unaligned cross-stripe overwrite scenarios"
+}
+
 function three_zone_cluster() {
     local dir=$1
     local osd
@@ -674,4 +1241,4 @@ function TEST_healthy_3zone_ec_rados_bench() {
     echo "PASS: 3-zone 30-second 4 KiB rados bench"
 }
 
-main mon-stretch-ec-healthy-write "$@"
+main mon-stretch-ec-zone-primary "$@"
