@@ -36,6 +36,81 @@ TEST(pgtransaction, simple)
   ASSERT_EQ(num, 1u);
 }
 
+TEST(pgtransaction, get_encoded_bytes)
+{
+  auto verify = [](PGTransaction& t) {
+    // Include payload and representative metadata: the fast size calculation
+    // must match the bytes produced by the real PGTransaction encoding.
+    ceph::buffer::list encoded;
+    t.encode(encoded);
+    EXPECT_EQ(t.get_encoded_bytes(), encoded.length());
+    EXPECT_EQ(t.get_encoded_bytes(), t.get_encoded_bytes_test());
+  };
+
+  hobject_t h(object_t("test-object"), "test-key", 1, 42, 7, "test-ns");
+
+  {
+    PGTransaction t;
+    t.nop(h);
+    verify(t);
+  }
+  {
+    PGTransaction t;
+    t.create(h);
+    ceph::buffer::list data;
+    data.append_zero(8192);
+    t.write(h, 4096, data.length(), data, 0);
+    t.zero(h, 12288, 4096);
+    t.truncate(h, 4096);
+    ceph::buffer::list attr;
+    attr.append("attribute");
+    t.setattr(h, "test.attr", attr);
+    t.rmattr(h, "removed.attr");
+    ceph::buffer::list omap;
+    omap.append("omap");
+    t.omap_setkeys(h, omap);
+    ceph::buffer::list header;
+    header.append("header");
+    t.omap_setheader(h, header);
+    t.set_alloc_hint(h, 65536, 8192, 1);
+    verify(t);
+  }
+  {
+    PGTransaction t;
+    hobject_t source(object_t("clone-source"), "", 1, 42, 7, "test-ns");
+    hobject_t target(object_t("clone-target"), "", CEPH_NOSNAP, 43, 7, "test-ns");
+    t.clone(target, source);
+    t.clone_range(source, target, 4096, 4096, 8192);
+    verify(t);
+  }
+  {
+    PGTransaction t;
+    hobject_t source = h.make_temp_hobject("rename-source");
+    hobject_t target(object_t("rename-target"), "", CEPH_NOSNAP, 43, 7, "test-ns");
+    t.rename(target, source);
+    verify(t);
+  }
+  {
+    PGTransaction t;
+    t.remove(h);
+    verify(t);
+  }
+  {
+    PGTransaction t;
+    t.omap_clear(h);
+    verify(t);
+  }
+  {
+    PGTransaction t;
+    hobject_t snap_h(object_t("snap-object"), "", CEPH_NOSNAP, 42, 7, "test-ns");
+    t.update_snaps(
+      snap_h,
+      std::set<snapid_t>{snapid_t(1), snapid_t(2)},
+      std::set<snapid_t>{snapid_t(3)});
+    verify(t);
+  }
+}
+
 TEST(pgtransaction, clone_safe_create_traverse)
 {
   hobject_t h, h2;

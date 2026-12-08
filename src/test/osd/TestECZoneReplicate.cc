@@ -12,6 +12,7 @@
 #include "msg/Message.h"
 #include "crush/CrushWrapper.h"
 #include "include/types.h"
+#include "osd/osd_perf_counters.h"
 
 using namespace std;
 
@@ -262,6 +263,11 @@ public:
 // The Primary should still send MOSDECSubOpWrite to zone-0 peers (OSDs 1, 2).
 TEST_F(TestECZoneReplicate, ZoneReplicateMsgSentOnWrite) {
   ASSERT_TRUE(all_shards_active());
+  PerfCounters *logger = get_primary_listener()->get_logger();
+  const uint64_t write_ops_before =
+    logger->get(l_osd_stretch_cross_zone_write_ops);
+  const uint64_t write_bytes_before =
+    logger->get(l_osd_stretch_cross_zone_write_bytes);
 
   // Verify zone_primaries is populated (precondition for the new path).
   auto* primary_ps = get_primary_test_pg()->get_peering_state();
@@ -310,6 +316,13 @@ TEST_F(TestECZoneReplicate, ZoneReplicateMsgSentOnWrite) {
   // expect messages to OSDs 1 and 2 (zone-0, non-primary shards).
   EXPECT_GT(msgs.sub_op_write_count, 0)
     << "Primary must still send MOSDECSubOpWrite to local zone-0 peers";
+
+  EXPECT_EQ(logger->get(l_osd_stretch_cross_zone_write_ops) -
+              write_ops_before,
+            1u);
+  EXPECT_GT(logger->get(l_osd_stretch_cross_zone_write_bytes) -
+              write_bytes_before,
+            0u);
 }
 
 // Test: NonStretchPoolSendsSubOpWrite

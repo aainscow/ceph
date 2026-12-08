@@ -47,6 +47,7 @@ public:
 
   class ObjectOperation {
   public:
+    uint64_t get_encoded_bytes() const;
     struct Init
     {
       struct None {};
@@ -527,6 +528,12 @@ public:
     }
     return ret;
   }
+
+  /// Exact size of PGTransaction::encode() without serializing the transaction.
+  uint64_t get_encoded_bytes() const;
+
+  /// Serialize PGTransaction for regression testing get_encoded_bytes().
+  uint64_t get_encoded_bytes_test() const;
 
   void nop(
     const hobject_t &hoid ///< [in] obj to which we are doing nothing

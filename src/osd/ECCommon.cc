@@ -1164,6 +1164,9 @@ void ECCommon::RMWPipeline::build_zone_replicate_msgs(Op &op,
     const pg_shard_t whoami = get_parent()->whoami_shard();
     const int my_zone = sinfo.get_shard_zone(whoami.shard);
     std::shared_ptr<PGTransaction> pg_txn = op.move_pg_transaction();
+    // Mirror PGTransaction::encode() without serializing it on the write path.
+    const uint64_t transaction_bytes =
+      pg_txn ? pg_txn->get_encoded_bytes() : 0;
     for (auto &[crush_zone, zone_primary] : zone_primaries) {
       // Skip the local zone
       if (sinfo.get_shard_zone(zone_primary.shard) == my_zone ||
@@ -1172,6 +1175,16 @@ void ECCommon::RMWPipeline::build_zone_replicate_msgs(Op &op,
       }
 
       op.pending_commits++;
+      // Record cross-zone write metrics for performance tracking.
+      get_parent()->get_perf_logger().inc(
+        l_osd_stretch_cross_zone_write_ops);
+      get_parent()->get_perf_logger().inc(
+        l_osd_stretch_cross_zone_write_bytes,
+        transaction_bytes);
+      op.cross_zone_write_dispatch_time[zone_primary] =
+        ceph_clock_now();
+      op.cross_zone_write_dispatch_bytes[zone_primary] =
+        transaction_bytes;
 
       ECZoneReplicateOp zop(
         whoami,
@@ -1450,6 +1463,7 @@ void ECCommon::RMWPipeline::cache_ready(Op &op) {
         get_parent()->get_perf_logger().inc(l_osd_stretch_cross_zone_write_bytes,
                                         sub_write_bytes);
         op.cross_zone_write_dispatch_time[pg_shard] = ceph_clock_now();
+        op.cross_zone_write_dispatch_bytes[pg_shard] = sub_write_bytes;
       }
       messages.push_back(std::make_pair(pg_shard.osd, r));
     }

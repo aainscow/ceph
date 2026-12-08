@@ -602,6 +602,9 @@ struct ECCommon {
 
       // Dispatch time per cross-zone shard sub-write, recorded at send for latency tracking
       std::map<pg_shard_t, utime_t> cross_zone_write_dispatch_time;
+      // Serialized bytes per cross-zone write destination, used to record
+      // the byte dimension in the cross-zone write latency histogram.
+      std::map<pg_shard_t, uint64_t> cross_zone_write_dispatch_bytes;
 
       bool write_in_progress() const {
         return pending_commits != 0;

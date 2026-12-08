@@ -3,6 +3,7 @@
 
 #include "PGTransaction.h"
 #include "osd_types.h"
+#include "include/encoding.h"
 
 namespace {
   enum class BufferUpdateTag : uint8_t {
@@ -10,6 +11,105 @@ namespace {
   Zero = 1,
   CloneRange = 2,
   };
+
+  uint64_t encoded_string_size(const std::string& s) {
+    return sizeof(__u32) + s.size();
+  }
+
+  uint64_t encoded_hobject_size(const hobject_t& hoid) {
+    return ceph::encoding_detail::struct_header_len() +
+      encoded_string_size(hoid.get_key()) +
+      sizeof(__u32) + hoid.oid.name.size() +
+      sizeof(uint64_t) +
+      sizeof(uint32_t) +
+      sizeof(bool) +
+      encoded_string_size(hoid.get_namespace()) +
+      sizeof(uint64_t);
+  }
+}
+
+uint64_t PGTransaction::ObjectOperation::get_encoded_bytes() const {
+  uint64_t ret = sizeof(uint8_t);  // InitTag
+
+  if (std::holds_alternative<Init::Clone>(init_type)) {
+    ret += encoded_hobject_size(
+      std::get<Init::Clone>(init_type).source);
+  } else if (std::holds_alternative<Init::Rename>(init_type)) {
+    ret += encoded_hobject_size(
+      std::get<Init::Rename>(init_type).source);
+  }
+
+  ret += sizeof(bool) * 2;  // delete_first, clear_omap
+
+  ret += sizeof(uint8_t);  // truncate optional
+  if (truncate) {
+    ret += sizeof(uint64_t) * 2;
+  }
+
+  // attr_updates: map count plus entries
+  ret += sizeof(__u32);
+  for (const auto &[key, value] : attr_updates) {
+    ret += encoded_string_size(key);
+    ret += sizeof(uint8_t);
+    if (value) {
+      ret += sizeof(__u32) + value->length();
+    }
+  }
+
+  ret += sizeof(__u32);  // omap_updates
+  for (const auto &[type, value] : omap_updates) {
+    ret += sizeof(uint8_t);
+    ret += sizeof(__u32) + value.length();
+  }
+
+  ret += sizeof(uint8_t);  // omap_header optional
+  if (omap_header) {
+    ret += sizeof(__u32) + omap_header->length();
+  }
+
+  ret += sizeof(uint8_t);  // updated_snaps optional
+  if (updated_snaps) {
+    ret += sizeof(__u32) +
+      updated_snaps->first.size() * sizeof(snapid_t);
+    ret += sizeof(__u32) +
+      updated_snaps->second.size() * sizeof(snapid_t);
+  }
+
+  ret += sizeof(uint8_t);  // alloc_hint optional
+  if (alloc_hint) {
+    ret += sizeof(uint64_t) * 2 + sizeof(uint32_t);
+  }
+
+  ret += sizeof(__u32);  // buffer_updates
+  for (auto it = buffer_updates.begin(); it != buffer_updates.end(); ++it) {
+    ret += sizeof(uint64_t) * 2 + sizeof(uint8_t);
+    const auto& bu = it.get_val();
+    if (std::holds_alternative<BufferUpdate::Write>(bu)) {
+      const auto& w = std::get<BufferUpdate::Write>(bu);
+      ret += sizeof(__u32) + w.buffer.length() + sizeof(uint32_t);
+    } else if (std::holds_alternative<BufferUpdate::CloneRange>(bu)) {
+      const auto& c = std::get<BufferUpdate::CloneRange>(bu);
+      ret += encoded_hobject_size(c.from) +
+        sizeof(uint64_t) * 2;
+    }
+  }
+  return ret;
+}
+
+uint64_t PGTransaction::get_encoded_bytes() const {
+  uint64_t ret = ceph::encoding_detail::struct_header_len() +
+    sizeof(__u32);  // op_map count
+  for (const auto &[hoid, op] : op_map) {
+    ret += encoded_hobject_size(hoid);
+    ret += op.get_encoded_bytes();
+  }
+  return ret;
+}
+
+uint64_t PGTransaction::get_encoded_bytes_test() const {
+  ceph::buffer::list bl;
+  encode(bl);
+  return bl.length();
 }
 
   // Serialise/deserialise op_map for inter-zone replication.

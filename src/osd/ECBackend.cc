@@ -750,8 +750,12 @@ void ECBackend::handle_sub_write_reply(
     if (op->cross_zone_write_dispatch_time.contains(from)) {
       utime_t lat = ceph_clock_now() - op->cross_zone_write_dispatch_time.at(from);
       get_parent()->get_logger()->tinc(l_osd_stretch_cross_zone_write_lat, lat);
+      const uint64_t write_bytes =
+        op->cross_zone_write_dispatch_bytes.contains(from)
+          ? op->cross_zone_write_dispatch_bytes.at(from)
+          : 0;
       get_parent()->get_logger()->hinc(l_osd_stretch_cross_zone_write_lat_hist,
-                                       lat.to_nsec(), 0);
+                                       lat.to_nsec(), write_bytes);
     }
   }
 
