@@ -15,6 +15,32 @@ function run() {
     fi
 }
 
+function capture_cross_zone_write_perf() {
+    local dir=$1
+    local label=$2
+    local osd
+
+    for osd in $(ceph osd ls -f json | jq -r '.[]'); do
+        CEPH_ARGS='' ceph --admin-daemon "$(get_asok_path "osd.$osd")" \
+            perf dump > "$dir/osd.$osd.$label.perf.json" || return 1
+    done
+
+    jq -s '
+        [.[]?.osd] |
+        {
+            cross_zone_write_ops:
+                ([.[]?.cross_zone_write_ops // 0] | add),
+            cross_zone_write_bytes:
+                ([.[]?.cross_zone_write_bytes // 0] | add),
+            cross_zone_write_latency_count:
+                ([.[]?.cross_zone_write_latency |
+                    if type == "object"
+                    then (.avgcount // .count // 0)
+                    else 0
+                    end] | add)
+        }' "$dir"/osd.*."$label".perf.json
+}
+
 function TEST_healthy_2zone_ec_write() {
     local dir=$1
     local pool=ec-stretch
@@ -49,9 +75,37 @@ function TEST_healthy_2zone_ec_write() {
     ceph osd pool get "$pool" size
     ceph osd pool get "$pool" num_zones
 
+    capture_cross_zone_write_perf "$dir" before > "$dir/cross-zone-before.json" \
+        || return 1
     dd if=/dev/urandom of="$dir/test-data" bs=4096 count=2 status=none \
         || return 1
     rados -p "$pool" put "$object" "$dir/test-data" || return 1
+    capture_cross_zone_write_perf "$dir" after > "$dir/cross-zone-after.json" \
+        || return 1
+    jq -n \
+        --slurpfile before "$dir/cross-zone-before.json" \
+        --slurpfile after "$dir/cross-zone-after.json" \
+        '{
+            before: $before[0],
+            after: $after[0],
+            delta: {
+                cross_zone_write_ops:
+                    ($after[0].cross_zone_write_ops -
+                     $before[0].cross_zone_write_ops),
+                cross_zone_write_bytes:
+                    ($after[0].cross_zone_write_bytes -
+                     $before[0].cross_zone_write_bytes),
+                cross_zone_write_latency_count:
+                    ($after[0].cross_zone_write_latency_count -
+                     $before[0].cross_zone_write_latency_count)
+            }
+        }' | tee "$evidence_dir/cross-zone-counter-delta.json"
+    test "$(jq '.delta.cross_zone_write_ops > 0' \
+        "$evidence_dir/cross-zone-counter-delta.json")" = true || return 1
+    test "$(jq '.delta.cross_zone_write_bytes > 0' \
+        "$evidence_dir/cross-zone-counter-delta.json")" = true || return 1
+    test "$(jq '.delta.cross_zone_write_latency_count > 0' \
+        "$evidence_dir/cross-zone-counter-delta.json")" = true || return 1
     rados -p "$pool" get "$object" "$dir/read-data" || return 1
     cmp "$dir/test-data" "$dir/read-data" || return 1
 
@@ -1012,9 +1066,37 @@ function TEST_healthy_3zone_ec_write() {
     ceph osd pool application enable "$pool" rados || return 1
     wait_for_clean || return 1
 
+    capture_cross_zone_write_perf "$dir" before > "$dir/cross-zone-before.json" \
+        || return 1
     dd if=/dev/urandom of="$dir/test-data" bs=4096 count=2 status=none \
         || return 1
     rados -p "$pool" put "$object" "$dir/test-data" || return 1
+    capture_cross_zone_write_perf "$dir" after > "$dir/cross-zone-after.json" \
+        || return 1
+    jq -n \
+        --slurpfile before "$dir/cross-zone-before.json" \
+        --slurpfile after "$dir/cross-zone-after.json" \
+        '{
+            before: $before[0],
+            after: $after[0],
+            delta: {
+                cross_zone_write_ops:
+                    ($after[0].cross_zone_write_ops -
+                     $before[0].cross_zone_write_ops),
+                cross_zone_write_bytes:
+                    ($after[0].cross_zone_write_bytes -
+                     $before[0].cross_zone_write_bytes),
+                cross_zone_write_latency_count:
+                    ($after[0].cross_zone_write_latency_count -
+                     $before[0].cross_zone_write_latency_count)
+            }
+        }' | tee "$evidence_dir/cross-zone-counter-delta.json"
+    test "$(jq '.delta.cross_zone_write_ops > 0' \
+        "$evidence_dir/cross-zone-counter-delta.json")" = true || return 1
+    test "$(jq '.delta.cross_zone_write_bytes > 0' \
+        "$evidence_dir/cross-zone-counter-delta.json")" = true || return 1
+    test "$(jq '.delta.cross_zone_write_latency_count > 0' \
+        "$evidence_dir/cross-zone-counter-delta.json")" = true || return 1
     rados -p "$pool" get "$object" "$dir/read-data" || return 1
     cmp "$dir/test-data" "$dir/read-data" || return 1
 
