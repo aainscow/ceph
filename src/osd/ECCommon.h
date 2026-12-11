@@ -600,7 +600,8 @@ struct ECCommon {
       bool fence_zone_reads = false;
       std::map<hobject_t, std::set<pg_shard_t>> zone_read_sources;
 
-      // Dispatch time per cross-zone shard sub-write, recorded at send for latency tracking
+      // Dispatch time per cross-zone write destination, recorded at send.
+      // R1 keys each remote shard; R2 keys each remote Zone Primary.
       std::map<pg_shard_t, utime_t> cross_zone_write_dispatch_time;
       // Serialized bytes per cross-zone write destination, used to record
       // the byte dimension in the cross-zone write latency histogram.

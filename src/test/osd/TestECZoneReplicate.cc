@@ -268,6 +268,9 @@ TEST_F(TestECZoneReplicate, ZoneReplicateMsgSentOnWrite) {
     logger->get(l_osd_stretch_cross_zone_write_ops);
   const uint64_t write_bytes_before =
     logger->get(l_osd_stretch_cross_zone_write_bytes);
+  const auto latency_before =
+    logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
+  const uint64_t latency_count_before = latency_before.second;
 
   // Verify zone_primaries is populated (precondition for the new path).
   auto* primary_ps = get_primary_test_pg()->get_peering_state();
@@ -323,6 +326,10 @@ TEST_F(TestECZoneReplicate, ZoneReplicateMsgSentOnWrite) {
   EXPECT_GT(logger->get(l_osd_stretch_cross_zone_write_bytes) -
               write_bytes_before,
             0u);
+  const auto latency_after =
+    logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
+  EXPECT_EQ(latency_after.second - latency_count_before, 1u)
+    << "The remote Zone Primary reply must add one R2 cross-zone latency sample";
 }
 
 // Test: NonStretchPoolSendsSubOpWrite
@@ -1123,6 +1130,14 @@ TEST_F(TestECZoneReplicate, SnapshotRollbackRestoresBothZones) {
 }
 
 TEST_F(TestECZoneReplicateThreeZones, WaitsForBothRemoteZoneReplies) {
+  PerfCounters *logger = get_primary_listener()->get_logger();
+  const auto latency_before =
+    logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
+  const uint64_t latency_count_before = latency_before.second;
+  const uint64_t write_ops_before =
+    logger->get(l_osd_stretch_cross_zone_write_ops);
+  const uint64_t write_bytes_before =
+    logger->get(l_osd_stretch_cross_zone_write_bytes);
   const string obj = "three_zone_commit";
   const string data(stripe_unit * k, 'A');
   event_loop->suspend_from_to_osd(3, 0);
@@ -1135,9 +1150,30 @@ TEST_F(TestECZoneReplicateThreeZones, WaitsForBothRemoteZoneReplies) {
   event_loop->unsuspend_from_to_osd(3, 0);
   event_loop->run_until_idle();
   EXPECT_GT(get_primary_test_pg()->outstanding_writes[make_test_object(obj)], 0);
+  {
+    PerfCounters *logger = get_primary_listener()->get_logger();
+    const auto latency =
+      logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
+    EXPECT_GE(latency.second - latency_count_before, 1u)
+      << "Each committed remote Zone Primary reply must add a latency sample";
+  }
   event_loop->unsuspend_from_to_osd(6, 0);
   event_loop->run_until_idle();
   EXPECT_EQ(get_primary_test_pg()->outstanding_writes[make_test_object(obj)], 0);
+  {
+    PerfCounters *logger = get_primary_listener()->get_logger();
+    const auto latency =
+      logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
+    EXPECT_EQ(latency.second - latency_count_before, 2u)
+      << "The two remote Zone Primary replies must add two latency samples";
+  }
+  EXPECT_EQ(logger->get(l_osd_stretch_cross_zone_write_ops) -
+              write_ops_before,
+            2u)
+    << "One Zone Primary transaction must be counted for each remote zone";
+  EXPECT_GT(logger->get(l_osd_stretch_cross_zone_write_bytes) -
+              write_bytes_before,
+            0u);
   verify_object(obj);
   expect_matching_versions(obj);
   EXPECT_FALSE(scrub_object(obj));

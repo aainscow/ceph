@@ -501,18 +501,18 @@ PerfCounters *build_osd_logger(CephContext *cct) {
   // ----   write fan-out - stretch clusters
   osd_plb.add_u64_counter(l_osd_stretch_cross_zone_write_ops,
       "cross_zone_write_ops",
-      "Sub-writes sent to a remote zone during write fan-out (EC and replicated)");
+      "Write requests sent to remote zones during write fan-out (EC and replicated)");
   osd_plb.add_u64_counter(l_osd_stretch_cross_zone_write_bytes,
       "cross_zone_write_bytes",
-      "Bytes sent to a remote zone during write fan-out (EC and replicated)",
+      "Encoded write payload bytes sent to remote zones during write fan-out (EC and replicated)",
       nullptr, 0, unit_t(UNIT_BYTES));
   osd_plb.add_time_avg(l_osd_stretch_cross_zone_write_lat,
       "cross_zone_write_latency",
-      "Round-trip latency of sub-writes to a remote zone");
+      "Round-trip latency of write requests to remote zones");
   osd_plb.add_u64_counter_histogram(l_osd_stretch_cross_zone_write_lat_hist,
       "cross_zone_write_latency_bytes_histogram",
       op_hist_x_axis_config, op_hist_y_axis_config,
-      "Histogram of remote-zone sub-write latency + bytes sent");
+      "Histogram of remote-zone write latency + request payload bytes");
 
   // ---- recovery pushed - stretch clusters
   osd_plb.add_u64_counter(l_osd_stretch_cross_zone_recovery_push_ops,
