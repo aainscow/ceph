@@ -208,7 +208,7 @@ public:
   friend class PromoteCallback;
   friend struct PromoteFinisher;
   friend struct C_gather;
-  
+
   struct ProxyReadOp {
     OpRequestRef op;
     hobject_t soid;
@@ -288,12 +288,12 @@ public:
     ceph_tid_t objecter_tid = 0;
     OpRequestRef op;
     std::map<uint64_t, int> results;
-    std::map<uint64_t, ceph_tid_t> tids; 
+    std::map<uint64_t, ceph_tid_t> tids;
     std::map<hobject_t, std::pair<uint64_t, uint64_t>> chunks;
     uint64_t num_chunks = 0;
     object_manifest_t new_manifest;
     ObjectContextRef obc;
-    
+
 
     ManifestOp(ObjectContextRef obc, RefCountCallback* cb)
       : cb(cb), obc(obc) {}
@@ -605,6 +605,10 @@ public:
   }
   pg_shard_t primary_shard() const override {
     return get_primary();
+  }
+
+  const std::map<int, pg_shard_t> &get_zone_primaries() const override {
+    return recovery_state.get_zone_primaries();
   }
   uint64_t min_peer_features() const override {
     return recovery_state.get_min_peer_features();
@@ -1639,7 +1643,7 @@ protected:
   ObjectContextRef get_prev_clone_obc(ObjectContextRef obc);
   bool recover_adjacent_clones(ObjectContextRef obc, OpRequestRef op);
   snapid_t do_recover_adjacent_clones(ObjectContextRef obc, OpRequestRef op);
-  void get_adjacent_clones(ObjectContextRef src_obc, 
+  void get_adjacent_clones(ObjectContextRef src_obc,
 			   ObjectContextRef& _l, ObjectContextRef& _g);
   bool inc_refcount_by_set(OpContext* ctx, object_manifest_t& tgt,
 			   OSDOp& osd_op);
@@ -2138,12 +2142,12 @@ public:
     ObjectContextRef obc,
     PGTransaction *t,
     const std::string &key);
-  /** 
-   * getattr_maybe_cache 
+  /**
+   * getattr_maybe_cache
    *
-   * Populates val (if non-null) with the value of the attr with the specified key. 
-   * Returns -ENOENT if object does not exist, -ENODATA if the object exists, 
-   * but the specified key does not. 
+   * Populates val (if non-null) with the value of the attr with the specified key.
+   * Returns -ENOENT if object does not exist, -ENODATA if the object exists,
+   * but the specified key does not.
    */
   int getattr_maybe_cache(
     ObjectContextRef obc,

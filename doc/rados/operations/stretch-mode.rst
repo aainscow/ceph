@@ -1260,10 +1260,11 @@ Write fan-out counters track shard data sent to replica OSDs in remote zones:
    * - Counter
      - Description
    * - ``cross_zone_write_ops``
-     - Number of cross-zone sub-write operations issued.
+     - Number of cross-zone write requests issued. R1 counts each remote shard sub-write; R2 counts each remote-zone transaction.
    * - ``cross_zone_write_bytes``
-     - Total bytes of shard data sent to OSDs in the remote zone during
-       write fan-out.
+     - Total encoded write payload bytes sent across zones during write
+       fan-out. R1 counts shard transaction bytes; R2 counts
+       Zone Primary transaction bytes.
    * - ``cross_zone_write_latency``
      - Average round-trip latency for cross-zone sub-write operations.
    * - ``cross_zone_write_latency_bytes_histogram``
