@@ -1,0 +1,19 @@
+overrides:
+  ceph:
+    log-ignorelist:
+    # the kernel without the fixes can die with its mount open
+    - evicting unresponsive client
+    - \(MDS_CLIENT_LATE_RELEASE\)
+  workunit:
+    env:
+      # t_fs_sparse_cancel.sh: a kernel that has the problem, built as well
+      KVT_CANCEL_BASE_REPO: https://github.com/torvalds/linux.git
+      KVT_CANCEL_BASE_REF: v7.3
+tasks:
+- workunit:
+    timeout: 6h
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_fs_sparse_cancel.sh
+      - kernel-vm/cleanup.sh

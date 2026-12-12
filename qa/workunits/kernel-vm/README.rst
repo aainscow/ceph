@@ -47,6 +47,10 @@ Environment variables, set under ``workunit: env:`` in a suite:
     https://github.com/ceph/ceph-client.git.  It is fetched once per job.
 ``KVT_KERNEL_SRC``
     A kernel tree on the node, used as it is in place of a fetch.
+``KVT_SLOT``
+    Set by a test before it fetches a second kernel (one without a fix, to
+    show that the test fails there): the second kernel gets a source tree
+    of its own beside the first.  See ``t_fs_sparse_cancel.sh``.
 ``KVT_FLAVOUR``
     ``debug`` (default) adds ``debug.config``: KASAN, lock and object
     debugging.  ``plain`` leaves it out.

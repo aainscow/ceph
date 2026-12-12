@@ -36,19 +36,22 @@ kvt_qemu() {
 
 # The kernel tree: KVT_KERNEL_SRC as it is, or KVT_KERNEL_REF of
 # KVT_KERNEL_REPO fetched without history.  Sets KVT_SRC and KVT_SHA.
+# A test that needs a second kernel (one without a fix) sets KVT_SLOT to
+# give it a source tree of its own; the kernel under test keeps its tree.
 kvt_kernel_fetch() {
+    local slot=${KVT_SLOT:-}
     if [ -n "$KVT_KERNEL_SRC" ]; then
         KVT_SRC=$KVT_KERNEL_SRC
     else
-        KVT_SRC=$KVT_CACHE/src
+        KVT_SRC=$KVT_CACHE/src$slot
         mkdir -p "$KVT_SRC"
         [ -d "$KVT_SRC/.git" ] || git -C "$KVT_SRC" init -q
         # once: a branch that moves during a job must not change the kernel
-        if [ "$(cat "$KVT_CACHE/fetched" 2>/dev/null)" != "$KVT_KERNEL_REPO $KVT_KERNEL_REF" ]; then
+        if [ "$(cat "$KVT_CACHE/fetched$slot" 2>/dev/null)" != "$KVT_KERNEL_REPO $KVT_KERNEL_REF" ]; then
             git -C "$KVT_SRC" fetch -q --depth 1 "$KVT_KERNEL_REPO" "$KVT_KERNEL_REF" ||
                 kvt_die "cannot fetch $KVT_KERNEL_REF from $KVT_KERNEL_REPO"
             git -C "$KVT_SRC" checkout -q -f FETCH_HEAD
-            echo "$KVT_KERNEL_REPO $KVT_KERNEL_REF" > "$KVT_CACHE/fetched"
+            echo "$KVT_KERNEL_REPO $KVT_KERNEL_REF" > "$KVT_CACHE/fetched$slot"
         fi
     fi
     KVT_SHA=$(git -C "$KVT_SRC" rev-parse --short=12 HEAD 2>/dev/null) || KVT_SHA=local
