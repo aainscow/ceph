@@ -3,5 +3,5 @@
 overrides:
   workunit:
     env:
-      KVT_KERNEL_REPO: https://github.com/ceph/ceph-client.git
-      KVT_KERNEL_REF: testing
+      KVT_KERNEL_REPO: https://github.com/aainscow/ceph-client.git
+      KVT_KERNEL_REF: wip-aainscow-kport-pr8-vampire-261128
