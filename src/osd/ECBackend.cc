@@ -751,7 +751,9 @@ void ECBackend::handle_sub_write_reply(
       utime_t lat = ceph_clock_now() - op->cross_zone_write_dispatch_time.at(from);
       get_parent()->get_logger()->tinc(l_osd_stretch_cross_zone_write_lat, lat);
       const uint64_t write_bytes =
-        op->cross_zone_write_dispatch_bytes.contains(from)
+        ec_write_reply_op.transaction_bytes != 0
+          ? ec_write_reply_op.transaction_bytes
+          : op->cross_zone_write_dispatch_bytes.contains(from)
           ? op->cross_zone_write_dispatch_bytes.at(from)
           : 0;
       get_parent()->get_logger()->hinc(l_osd_stretch_cross_zone_write_lat_hist,
@@ -1215,6 +1217,7 @@ struct ECClassicalOp : ECCommon::RMWPipeline::Op {
 struct ECZoneReplicateBackendOp : ECClassicalOp {
   pg_shard_t reply_to;
   std::shared_ptr<PGTransaction> shared_t;
+  uint64_t transaction_bytes = 0;
 
   bool is_zone_replicate() const final { return true; }
 
@@ -1277,6 +1280,7 @@ struct ZoneReplicateAllCommitted : public Context {
   OpRequestRef msg;  // for mark_event instrumentation, mirrors SubWriteCommitted
   ceph_tid_t tid;
   pg_shard_t reply_to;
+  uint64_t transaction_bytes;
   eversion_t version;
   eversion_t last_complete;
   ZTracer::Trace trace;
@@ -1285,10 +1289,12 @@ struct ZoneReplicateAllCommitted : public Context {
                             OpRequestRef msg,
                             ceph_tid_t tid,
                             pg_shard_t reply_to,
+                            uint64_t transaction_bytes,
                             eversion_t version,
                             eversion_t last_complete,
                             const ZTracer::Trace &trace)
     : pg(pg), msg(msg), tid(tid), reply_to(reply_to),
+      transaction_bytes(transaction_bytes),
       version(version), last_complete(last_complete), trace(trace) {}
 
   void finish(int) override {
@@ -1300,6 +1306,7 @@ struct ZoneReplicateAllCommitted : public Context {
     rep.last_complete = last_complete;
     rep.committed   = true;
     rep.applied     = true;
+    rep.transaction_bytes = transaction_bytes;
 
     MOSDECSubOpWriteReply *r = new MOSDECSubOpWriteReply;
     r->pgid      = spg_t(pg->get_parent()->primary_spg_t().pgid, reply_to.shard);
@@ -1344,6 +1351,7 @@ void ECBackend::handle_zone_replicate(
   op->temp_added   = std::move(wire_op.temp_added);
   op->temp_cleared = std::move(wire_op.temp_removed);
   op->shared_t     = std::move(wire_op.t);
+  op->transaction_bytes = wire_op.transaction_bytes;
   op->zone_read_sources = std::move(wire_op.read_sources);
   op->reply_to     = from;
   op->client_op    = msg;
@@ -1418,6 +1426,7 @@ void ECBackend::handle_zone_replicate(
                         msg,
                         op->tid,
                         from,
+                        op->transaction_bytes,
                         op->version,
                         get_parent()->get_info().last_complete,
                         trace);

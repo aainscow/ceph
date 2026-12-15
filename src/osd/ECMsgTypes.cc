@@ -167,23 +167,28 @@ list<ECSubWrite> ECSubWrite::generate_test_instances()
 
 void ECSubWriteReply::encode(bufferlist &bl) const
 {
-  ENCODE_START(1, 1, bl);
+  ENCODE_START(2, 1, bl);
   encode(from, bl);
   encode(tid, bl);
   encode(last_complete, bl);
   encode(committed, bl);
   encode(applied, bl);
+  encode(transaction_bytes, bl);
   ENCODE_FINISH(bl);
 }
 
 void ECSubWriteReply::decode(bufferlist::const_iterator &bl)
 {
-  DECODE_START(1, bl);
+  DECODE_START(2, bl);
   decode(from, bl);
   decode(tid, bl);
   decode(last_complete, bl);
   decode(committed, bl);
   decode(applied, bl);
+  transaction_bytes = 0;
+  if (struct_v >= 2) {
+    decode(transaction_bytes, bl);
+  }
   DECODE_FINISH(bl);
 }
 
@@ -194,7 +199,8 @@ std::ostream &operator<<(
     << "ECSubWriteReply(tid=" << rhs.tid
     << ", last_complete=" << rhs.last_complete
     << ", committed=" << rhs.committed
-    << ", applied=" << rhs.applied << ")";
+    << ", applied=" << rhs.applied
+    << ", transaction_bytes=" << rhs.transaction_bytes << ")";
 }
 
 void ECSubWriteReply::dump(Formatter *f) const
@@ -203,6 +209,7 @@ void ECSubWriteReply::dump(Formatter *f) const
   f->dump_stream("last_complete") << last_complete;
   f->dump_bool("committed", committed);
   f->dump_bool("applied", applied);
+  f->dump_unsigned("transaction_bytes", transaction_bytes);
 }
 
 list<ECSubWriteReply> ECSubWriteReply::generate_test_instances()
@@ -689,9 +696,12 @@ void ECZoneReplicateOp::decode(ceph::buffer::list::const_iterator &bl)
   decode(stats, bl);
   bool has_t = false;
   decode(has_t, bl);
+  transaction_bytes = 0;
   if (has_t) {
     t = std::make_shared<PGTransaction>();
+    const unsigned start = bl.get_off();
     t->decode(bl);
+    transaction_bytes = bl.get_off() - start;
   } else {
     t.reset();
   }
@@ -716,6 +726,7 @@ void ECZoneReplicateOp::dump(ceph::Formatter *f) const
   f->dump_unsigned("tid", tid);
   f->dump_stream("reqid") << reqid;
   f->dump_stream("soid") << soid;
+  f->dump_unsigned("transaction_bytes", transaction_bytes);
   f->dump_stream("at_version") << at_version;
   f->dump_stream("trim_to") << trim_to;
   f->dump_stream("pg_committed_to") << pg_committed_to;

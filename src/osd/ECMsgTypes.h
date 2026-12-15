@@ -112,6 +112,7 @@ struct ECSubWriteReply {
   eversion_t last_complete;
   bool committed;
   bool applied;
+  uint64_t transaction_bytes = 0;
   ECSubWriteReply() : tid(0), committed(false), applied(false) {}
   void encode(ceph::buffer::list &bl) const;
   void decode(ceph::buffer::list::const_iterator &bl);
@@ -173,6 +174,7 @@ struct ECZoneReplicateOp {
   hobject_t soid;
   pg_stat_t stats;
   std::shared_ptr<PGTransaction> t;
+  uint64_t transaction_bytes = 0;
   ec_zone_read_sources_t read_sources;
   eversion_t at_version;
   eversion_t trim_to;

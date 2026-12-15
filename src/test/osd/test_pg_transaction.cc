@@ -15,6 +15,7 @@
 
 #include <gtest/gtest.h>
 #include "osd/PGTransaction.h"
+#include "osd/ECMsgTypes.h"
 
 using namespace std;
 
@@ -109,6 +110,58 @@ TEST(pgtransaction, get_encoded_bytes)
       std::set<snapid_t>{snapid_t(3)});
     verify(t);
   }
+}
+
+TEST(pgtransaction, zone_replicate_decode_tracks_transaction_bytes)
+{
+  hobject_t h(object_t("test-object"), "test-key", 1, 42, 7, "test-ns");
+  auto t = std::make_shared<PGTransaction>();
+  t->create(h);
+  ceph::buffer::list data;
+  data.append_zero(8192);
+  t->write(h, 4096, data.length(), data, 0);
+
+  ECZoneReplicateOp wire(
+    pg_shard_t(0, shard_id_t(0)),
+    42,
+    osd_reqid_t(),
+    h,
+    pg_stat_t(),
+    t,
+    eversion_t(),
+    eversion_t(),
+    eversion_t(),
+    std::vector<pg_log_entry_t>(),
+    std::nullopt,
+    std::set<hobject_t>(),
+    std::set<hobject_t>());
+
+  ceph::buffer::list encoded;
+  wire.encode(encoded);
+
+  ECZoneReplicateOp decoded;
+  auto wire_p = encoded.cbegin();
+  decoded.decode(wire_p);
+  ASSERT_NE(decoded.t, nullptr);
+  EXPECT_EQ(decoded.transaction_bytes, t->get_encoded_bytes());
+  EXPECT_EQ(decoded.transaction_bytes, t->get_encoded_bytes_test());
+}
+
+TEST(pgtransaction, sub_write_reply_round_trips_transaction_bytes)
+{
+  ECSubWriteReply reply;
+  reply.tid = 42;
+  reply.committed = true;
+  reply.applied = true;
+  reply.transaction_bytes = 8192;
+
+  ceph::buffer::list encoded;
+  reply.encode(encoded);
+
+  ECSubWriteReply decoded;
+  auto reply_p = encoded.cbegin();
+  decoded.decode(reply_p);
+  EXPECT_EQ(decoded.transaction_bytes, reply.transaction_bytes);
 }
 
 TEST(pgtransaction, clone_safe_create_traverse)
