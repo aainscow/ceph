@@ -131,8 +131,8 @@ bool create_in_one_zone(PoolCreateParams& p);
 struct PoolCreateCluster {
   const CrushWrapper *crush = nullptr;
   uint64_t max_pool_pg_num = 65536;
-  // More than two zones are not supported; unit tests may raise this.
-  int64_t max_num_zones = 2;
+  // Pools may span up to three zones; unit tests may raise this.
+  int64_t max_num_zones = 3;
   bool allow_crimson = false;
   // Normalize an erasure code profile with its plugin, or fail with the
   // reason. Not set: the profile is used as it is.

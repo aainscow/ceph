@@ -48,19 +48,19 @@ public:
   DoutPrefixProvider *dpp;
   pg_shard_t pg_whoami;
   std::set<pg_shard_t> shardset;
-  
+
   // Pointer to PeeringState for tests that use full peering
   PeeringState *peering_state = nullptr;
-  
+
   shard_id_set acting_recovery_backfill_shard_id_set;
   std::map<pg_shard_t, pg_info_t> shard_info;
   std::map<pg_shard_t, pg_missing_t> shard_missing;
   std::map<hobject_t, std::set<pg_shard_t>> missing_loc_shards;
   pg_missing_tracker_t local_missing;
-  
+
   std::vector<MessageRef> sent_messages;
   std::vector<std::pair<int, MessageRef>> sent_messages_with_dest;
-  
+
   ObjectStore *store = nullptr;
   ObjectStore::CollectionHandle ch;
   EventLoop *event_loop = nullptr;
@@ -99,31 +99,31 @@ public:
     // This prevents null pointer dereferences when ReplicatedBackend calls get_logger()->inc().
     perf_logger = build_osd_logger(g_ceph_context);
   }
-  
+
   ~MockPGBackendListener() {
     if (perf_logger) {
       delete perf_logger;
       perf_logger = nullptr;
     }
   }
-  
+
   void set_store(ObjectStore *s, ObjectStore::CollectionHandle c) {
     store = s;
     ch = c;
   }
-  
+
   void set_event_loop(EventLoop *loop) {
     event_loop = loop;
   }
-  
+
   void set_op_tracker(OpTracker *tracker) {
     op_tracker = tracker;
   }
-  
+
   void set_peering_state(PeeringState *ps) {
     peering_state = ps;
   }
-  
+
   void set_messenger(MockMessenger *m) {
     messenger = m;
   }
@@ -258,11 +258,11 @@ public:
     MessageRef mref(m, /*add_ref=*/false);
     sent_messages.push_back(mref);
     sent_messages_with_dest.push_back({to_osd, mref});
-    
+
     if (messenger) {
       // Capture the sender's OSD ID
       int from_osd = pg_whoami.osd;
-      
+
       // Use MockMessenger to route the message with epoch tracking
       // MockMessenger handles encoding, MockConnection setup, and epoch capture
       messenger->send_message(from_osd, to_osd, m);
@@ -415,13 +415,13 @@ public:
     if (peering_state) {
       return peering_state->is_primary();
     }
-    
+
     // For basic tests without peering, query the OSDMap to determine primary
     // This uses pg_temp if set, otherwise uses the CRUSH mapping
     std::vector<int> acting;
     int acting_primary = -1;
     osdmap->pg_to_acting_osds(info.pgid.pgid, &acting, &acting_primary);
-    
+
     return pg_whoami.osd == acting_primary;
   }
 
@@ -458,7 +458,7 @@ public:
     // This is called by the backend during recovery to create an OBC from attributes.
     // Create a minimal OBC with the provided attributes.
     ObjectContextRef obc = std::make_shared<ObjectContext>();
-    
+
     // Decode object_info from attributes
     auto it_oi = attrs.find(OI_ATTR);
     if (it_oi != attrs.end()) {
@@ -474,10 +474,10 @@ public:
       obc->obs.oi = object_info_t(hoid);
       obc->obs.exists = false;
     }
-    
+
     obc->ssc = nullptr;
     obc->attr_cache = attrs;
-    
+
     return obc;
   }
 
@@ -623,13 +623,13 @@ std::optional<hobject_t> consider_updating_migration_watermark(
     if (peering_state) {
       return peering_state->get_primary();
     }
-    
+
     // Query the OSDMap to get the current primary
     pg_t pgid = info.pgid.pgid;
     std::vector<int> acting;
     int acting_primary = -1;
     osdmap->pg_to_acting_osds(pgid, &acting, &acting_primary);
-    
+
     // For EC pools, the primary shard ID matches the OSD ID in the acting set
     // For replicated pools, use NO_SHARD
     if (pg_whoami.shard != shard_id_t::NO_SHARD) {
@@ -646,6 +646,14 @@ std::optional<hobject_t> consider_updating_migration_watermark(
       // Replicated pool: use NO_SHARD
       return pg_shard_t(acting_primary, shard_id_t::NO_SHARD);
     }
+  }
+
+  const std::map<int, pg_shard_t> &get_zone_primaries() const override {
+    if (peering_state) {
+      return peering_state->get_zone_primaries();
+    }
+    static const std::map<int, pg_shard_t> empty;
+    return empty;
   }
 
   uint64_t min_peer_features() const override {
@@ -788,7 +796,7 @@ std::optional<hobject_t> consider_updating_migration_watermark(
         return i->second;
       }
     }
-    
+
     auto it = shard_info.find(peer);
     if (it != shard_info.end()) {
       return it->second;
