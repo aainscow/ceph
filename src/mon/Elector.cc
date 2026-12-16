@@ -141,6 +141,7 @@ unsigned Elector::paxos_size() const
 void Elector::shutdown()
 {
   cancel_timer();
+  peer_last_ping.clear();
 }
 
 void Elector::notify_bump_epoch()
@@ -511,6 +512,7 @@ bool Elector::send_peer_ping(int peer, const utime_t *n)
       << ssize(mon->monmap->ranks) << " ... dropping to prevent "
       << "https://tracker.ceph.com/issues/50089" << dendl;
     live_pinging.erase(peer);
+    peer_last_ping.erase(peer);
     return false;
   }
   utime_t now;
@@ -520,10 +522,23 @@ bool Elector::send_peer_ping(int peer, const utime_t *n)
     now = ceph_clock_now();
   }
   MMonPing *ping = new MMonPing(MMonPing::PING, now, peer_tracker.get_encoded_bl());
-  mon->messenger->send_to_mon(ping, mon->monmap->get_addrs(peer));
+  const auto& addrs = mon->monmap->get_addrs(peer);
+  peer_last_ping[peer] = {addrs, MessageRef{ping}};
+  mon->messenger->send_to_mon(ping, addrs);
   peer_sent_ping[peer] = now;
   dout(20) << " sent ping to peer: " << peer << " at " << now << dendl;
   return true;
+}
+
+bool Elector::peer_ping_queued(int peer) const
+{
+  auto p = peer_last_ping.find(peer);
+  if (p == peer_last_ping.end() ||
+      peer < 0 || peer >= ssize(mon->monmap->ranks)) {
+    return false;
+  }
+  const auto& [addrs, ping] = p->second;
+  return addrs == mon->monmap->get_addrs(peer) && ping->get_nref() > 1;
 }
 
 void Elector::process_pending_pings()
@@ -610,8 +625,12 @@ void Elector::dead_ping(int peer)
 
   peer_tracker.report_dead_connection(peer, now - acked_ping);
   acked_ping = now;
-  // A session reset can discard the last ping, so probe dead peers again.
-  if (!send_peer_ping(peer, &now)) {
+  // A session reset can discard the last ping, so probe dead peers again,
+  // but only once the messenger has let go of the previous probe: on the
+  // lossless connection to a peer that stays down, each one would queue.
+  if (peer_ping_queued(peer)) {
+    dout(20) << "last ping to peer " << peer << " is still queued" << dendl;
+  } else if (!send_peer_ping(peer, &now)) {
     // fail to send ping, peer is probably not in monmap or incorrect rank.
     dead_pinging.erase(peer);
     return;

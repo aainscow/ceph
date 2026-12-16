@@ -54,6 +54,9 @@ class Elector : public ElectionOwner, RankProvider {
   ConnectionTracker peer_tracker;
   std::map<int, utime_t> peer_acked_ping; // rank -> last ping stamp they acked
   std::map<int, utime_t> peer_sent_ping; // rank -> last ping stamp we sent
+  // rank -> the last ping we sent and where it went. The messenger holds its
+  // own reference to it until the peer acks it or the session is reset.
+  std::map<int, std::pair<entity_addrvec_t, MessageRef>> peer_last_ping;
   std::set<int> live_pinging; // ranks which we are currently pinging
   std::set<int> dead_pinging; // ranks which didn't answer (degrading scores)
   double ping_timeout; // the timeout after which we consider a ping to be dead
@@ -199,6 +202,11 @@ class Elector : public ElectionOwner, RankProvider {
    * @n optional time that we will use instead of calling ceph_clock_now()
    */
   bool send_peer_ping(int peer, const utime_t *n=NULL);
+  /**
+   * True while the messenger still holds the last ping we sent to
+   * the peer at its current address: queued, or sent and not yet acked.
+   */
+  bool peer_ping_queued(int peer) const;
   /**
    * Check the state of pinging the specified peer. This is our
    * "tick" for heartbeating; scheduled by itself and begin_peer_ping().
