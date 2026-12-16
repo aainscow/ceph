@@ -77,6 +77,10 @@ protected:
     mon = std::make_unique<Monitor>(
       g_ceph_context, "a", store.get(), messenger.get(), nullptr, &monmap);
     mon->rank = 0;
+    // As in ceph-mon: a probe to an unreachable mon stays queued until the
+    // peer acks it or the session is reset.
+    messenger->set_policy(entity_name_t::TYPE_MON,
+                          Messenger::Policy::lossless_peer_reuse(0));
     messenger->add_dispatcher_head(mon.get());
     ASSERT_EQ(0, messenger->start());
     elector = std::make_unique<Elector>(mon.get(), MonMap::CONNECTIVITY);
@@ -115,6 +119,11 @@ protected:
     elector->dead_ping(peer);
   }
 
+  // What a messenger session reset does to the queued probes (tracker 79814).
+  void discard_queued_probes(int peer) {
+    messenger->mark_down_addrs(monmap.get_addrs(peer));
+  }
+
   bool is_dead(int peer) const {
     return elector->dead_pinging.count(peer);
   }
@@ -141,10 +150,34 @@ TEST_F(ElectorPingTest, RetryLostPingToDeadPeer) {
   EXPECT_FALSE(peer_is_live(1));
 
   auto previous = last_sent(1);
+  discard_queued_probes(1);
   probe_dead(1);
   EXPECT_GT(last_sent(1), previous);
   EXPECT_TRUE(is_dead(1));
   EXPECT_FALSE(peer_is_live(1));
+}
+
+TEST_F(ElectorPingTest, OneQueuedProbeToDeadPeer) {
+  mark_dead(1);
+  probe_dead(1);
+  auto queued = last_sent(1);
+  ASSERT_FALSE(queued.is_zero());
+  for (int i = 0; i < 5; ++i) {
+    probe_dead(1);
+  }
+  EXPECT_EQ(queued, last_sent(1));
+  EXPECT_TRUE(is_dead(1));
+}
+
+TEST_F(ElectorPingTest, ProbeDeadPeerAtNewAddress) {
+  mark_dead(1);
+  probe_dead(1);
+  auto queued = last_sent(1);
+  entity_addr_t addr;
+  ASSERT_TRUE(addr.parse("v2:127.0.0.1:3302"));
+  monmap.set_addrvec("b", entity_addrvec_t(addr));
+  probe_dead(1);
+  EXPECT_GT(last_sent(1), queued);
 }
 
 TEST_F(ElectorPingTest, StopProbingRemovedPeer) {
