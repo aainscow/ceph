@@ -495,6 +495,7 @@ enum {
 	CEPH_OSD_FLAG_EC_DIRECT_READ = 0x10000000,  /* Erasure code doing a partial read direct to OSD. */
 	CEPH_OSD_FLAG_FAIL_ON_EAGAIN = 0x20000000,  /* -EAGAIN will not retry, but fail IO. */
 	CEPH_OSD_FLAG_FORCE_OSD = 0x40000000,  /* osd field contains a forced target. */
+	CEPH_OSD_FLAG_ZONE_PRIMARY_READ = 0x80000000u, /* read a stretch EC object through its local Zone Primary. */
 };
 
 // Indicates an IO which is direct-to-OSD and may not be on the primary.

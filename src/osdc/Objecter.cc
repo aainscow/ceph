@@ -21,6 +21,7 @@
 
 #include "osd/OSDMap.h"
 #include "osd/error_code.h"
+#include "osd/ZonePrimary.h"
 #include "Filer.h"
 
 #include "mon/MonClient.h"
@@ -3570,7 +3571,23 @@ int Objecter::_calc_target(op_target_t *t, snapid_t snap, bool any_change)
 		   << " acting " << t->acting
 		   << " primary " << acting_primary << dendl;
     t->used_replica = false;
-    if (!(t->flags & CEPH_OSD_FLAG_FORCE_OSD) && (t->flags & (CEPH_OSD_FLAG_BALANCE_READS |
+    if (is_read && !is_write && pi->is_erasure() &&
+        !(t->flags & CEPH_OSD_FLAG_FORCE_OSD)) {
+      if (auto target = ceph::zone_primary::find_local_target(
+            t->acting, *pi, *osdmap, cct, crush_location)) {
+        t->osd = target->osd;
+        t->actual_pgid.reset_shard(target->shard);
+        t->used_replica = (t->acting_primary != target->osd);
+        t->flags &= ~CEPH_OSD_FLAGS_DIRECT_READ;
+        t->flags |= CEPH_OSD_FLAG_ZONE_PRIMARY_READ;
+        ldout(cct, 10) << __func__ << " chose local Zone Primary osd."
+                       << target->osd << " shard " << target->shard
+                       << dendl;
+      }
+    }
+    if (!(t->flags & CEPH_OSD_FLAG_FORCE_OSD) &&
+        !(t->flags & CEPH_OSD_FLAG_ZONE_PRIMARY_READ) &&
+        (t->flags & (CEPH_OSD_FLAG_BALANCE_READS |
                      CEPH_OSD_FLAG_LOCALIZE_READS)) &&
         !is_write && pi->is_replicated() && t->acting.size() > 1) {
       int osd;
@@ -3607,7 +3624,8 @@ int Objecter::_calc_target(op_target_t *t, snapid_t snap, bool any_change)
 	osd = t->acting[best];
       }
       t->osd = osd;
-    } else if (!(t->flags & CEPH_OSD_FLAG_FORCE_OSD)) {
+    } else if (!(t->flags & CEPH_OSD_FLAG_FORCE_OSD) &&
+               !(t->flags & CEPH_OSD_FLAG_ZONE_PRIMARY_READ)) {
       t->osd = acting_primary;
     }
   }
