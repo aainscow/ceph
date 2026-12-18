@@ -2197,7 +2197,26 @@ void PrimaryLogPG::do_op_impl(OpRequestRef op, ThreadPool::TPHandle *handle)
     return;
   }
 
-  if (m->get_flags() & CEPH_OSD_FLAG_EC_DIRECT_READ) {
+  if (m->get_flags() & CEPH_OSD_FLAG_ZONE_PRIMARY_READ) {
+    if (!pool.info.is_erasure() || !pool.info.is_stretch_pool() ||
+        !pool.info.supports_zone_replicate()) {
+      dout(4) << __func__ << ": Zone Primary read on unsupported pool "
+              << *m << dendl;
+      osd->reply_op_error(op, -EOPNOTSUPP);
+      return;
+    }
+    bool is_zone_primary = false;
+    for (const auto& [zone, primary] : get_zone_primaries()) {
+      if (primary == pg_shard_t(osd->whoami, whoami_shard().shard)) {
+        is_zone_primary = true;
+        break;
+      }
+    }
+    if (!is_zone_primary) {
+      osd->handle_misdirected_op(this, op);
+      return;
+    }
+  } else if (m->get_flags() & CEPH_OSD_FLAG_EC_DIRECT_READ) {
     if (!pgbackend->get_is_ec_optimized()) {
       // A client only sends a direct read to an optimized EC pool. Refuse one
       // to any other pool rather than serve it from the wrong place.
