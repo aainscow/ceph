@@ -767,6 +767,25 @@ TEST(SplitOpValidate, TwoReadsOnDifferentShardsAcrossGeometries) {
   }
 }
 
+TEST(SplitOpZonePrimaryRead, OnlyFullObjectReadsQualify) {
+  auto full_read = make_op(reads({{0, 0}}));
+  EXPECT_TRUE(SplitOp::is_full_object_read(full_read.get()));
+
+  auto partial_read = make_op(reads({{0, CHUNK}}));
+  EXPECT_FALSE(SplitOp::is_full_object_read(partial_read.get()));
+
+  osdc_opvec compound = reads({{0, 0}, {0, CHUNK}});
+  auto compound_op = make_op(std::move(compound));
+  EXPECT_FALSE(SplitOp::is_full_object_read(compound_op.get()));
+
+  OSDOp write = make_read(0, 0);
+  write.op.op = CEPH_OSD_OP_WRITEFULL;
+  osdc_opvec writes;
+  writes.push_back(write);
+  auto write_op = make_op(std::move(writes));
+  EXPECT_FALSE(SplitOp::is_full_object_read(write_op.get()));
+}
+
 // ===========================================================================
 // Section 5: init_reference_sub_read() / init_read() against a real Objecter
 //

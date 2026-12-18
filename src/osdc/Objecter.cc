@@ -3571,7 +3571,8 @@ int Objecter::_calc_target(op_target_t *t, snapid_t snap, bool any_change)
 		   << " acting " << t->acting
 		   << " primary " << acting_primary << dendl;
     t->used_replica = false;
-    if (is_read && !is_write && pi->is_erasure() &&
+    if (is_read && !is_write &&
+        (t->flags & CEPH_OSD_FLAG_ZONE_PRIMARY_READ) &&
         !(t->flags & CEPH_OSD_FLAG_FORCE_OSD)) {
       if (auto target = ceph::zone_primary::find_local_target(
             t->acting, *pi, *osdmap, cct, crush_location)) {
