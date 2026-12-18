@@ -426,6 +426,15 @@ private:
  /// @brief Test-accessible flag validation for split-op eligibility.
  static bool validate_flags(const pg_pool_t *pi, int flags, CephContext *cct);
 
+  /**
+   * @brief Identify a full-object read eligible for Zone Primary routing.
+   *
+   * A length-zero READ or SYNC_READ means the whole object. This check is
+   * deliberately limited to a one-operation read with no snapshot context;
+   * partial and compound reads continue through the existing split pipeline.
+   */
+  static bool is_full_object_read(const Objecter::Op *op);
+
  /**
   * @brief Identify the nearest zone for the given acting set.
   *

@@ -1214,6 +1214,12 @@ bool SplitOp::create(Objecter::Op *op, Objecter &objecter,
     return false;
   }
 
+  if (pi->is_erasure() && pi->is_stretch_pool() &&
+      pi->supports_zone_replicate() &&
+      is_full_object_read(op)) {
+    target.flags |= CEPH_OSD_FLAG_ZONE_PRIMARY_READ;
+  }
+
   debug_op_summary("orig_op:", op, cct);
 
   // Reject if the pool has the EIO flag set, so that the op reaches
@@ -1396,6 +1402,19 @@ bool SplitOp::validate_flags(const pg_pool_t *pi, int flags, CephContext *cct) {
   }
 
   return true;
+}
+
+bool SplitOp::is_full_object_read(const Objecter::Op *op) {
+  if (!op || op->ops.size() != 1 || op->snapid != CEPH_NOSNAP ||
+      !op->snapc.empty()) {
+    return false;
+  }
+  const ceph_osd_op& osd_op = op->ops[0].op;
+  if (osd_op.op != CEPH_OSD_OP_READ &&
+      osd_op.op != CEPH_OSD_OP_SYNC_READ) {
+    return false;
+  }
+  return osd_op.extent.offset == 0 && osd_op.extent.length == 0;
 }
 
 
