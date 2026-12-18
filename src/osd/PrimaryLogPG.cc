@@ -2216,6 +2216,16 @@ void PrimaryLogPG::do_op_impl(OpRequestRef op, ThreadPool::TPHandle *handle)
       osd->handle_misdirected_op(this, op);
       return;
     }
+    if (!(is_primary() || is_nonprimary())) {
+      osd->handle_misdirected_op(this, op);
+      return;
+    }
+    if (!is_primary() && op->is_primary_only()) {
+      dout(10) << __func__ << " op must be processed by primary, returning EAGAIN"
+               << dendl;
+      osd->reply_op_error(op, -EAGAIN);
+      return;
+    }
   } else if (m->get_flags() & CEPH_OSD_FLAG_EC_DIRECT_READ) {
     if (!pgbackend->get_is_ec_optimized()) {
       // A client only sends a direct read to an optimized EC pool. Refuse one
