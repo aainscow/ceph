@@ -24,6 +24,13 @@ overrides:
         osd fast shutdown: false
         debug bluestore: 1
         debug bluefs: 1
+        # memcheck runs one thread at a time and can stall the whole OSD
+        # for tens of seconds; an op that spans the stall would raise
+        # BLUESTORE_SLOW_OP_ALERT. Match osd op thread timeout above.
+        bluestore log op age: 150
+        bluestore log scrub op age: 150
+        bluestore log omap iterator age: 150
+        bluestore log collection list age: 600
     log-ignorelist:
       - overall HEALTH_
 # valgrind is slow.. we might get PGs stuck peering etc
