@@ -4141,6 +4141,64 @@ TEST_F(OSDMapTest, EncodingFollowsStretchZonesFlag) {
   }
 }
 
+// From squid on the CRUSH MSR tunables are in a full map, and in the crush
+// map of an incremental that the monitor encodes again for a peer whose
+// significant features differ from the quorum's
+// (OSDMonitor::reencode_incremental_map()), so that every daemon and client
+// with CRUSH_MSR maps PGs with the same tunables
+TEST_F(OSDMapTest, EncodingKeepsMsrTunables) {
+  set_up_map(6);
+  const uint32_t descents = 3, collision_tries = 2;
+  for (auto release : {ceph_release_t::reef, ceph_release_t::squid,
+                       ceph_release_t::vampire}) {
+    SCOPED_TRACE(ceph_release_name(static_cast<int>(release)));
+    const bool kept = release >= ceph_release_t::squid;
+    OSDMap m;
+    m.deepish_copy_from(osdmap);
+    OSDMap::Incremental inc(m.get_epoch() + 1);
+    inc.fsid = m.get_fsid();
+    inc.new_require_osd_release = release;
+    CrushWrapper crush;
+    get_crush(m, crush);
+    const uint32_t default_descents = crush.get_msr_descents();
+    const uint32_t default_collision_tries = crush.get_msr_collision_tries();
+    ASSERT_NE(descents, default_descents);
+    ASSERT_NE(collision_tries, default_collision_tries);
+    crush.set_msr_descents(descents);
+    crush.set_msr_collision_tries(collision_tries);
+    crush.encode(inc.crush, CEPH_FEATURES_SUPPORTED_DEFAULT);
+    ASSERT_EQ(0, m.apply_incremental(inc));
+    ASSERT_EQ(descents, m.crush->get_msr_descents());
+    const uint64_t features = m.get_encoding_features();
+    EXPECT_EQ(kept, HAVE_FEATURE(features, CRUSH_MSR));
+
+    bufferlist bl;
+    m.encode(bl, features | CEPH_FEATURE_RESERVED);
+    OSDMap full;
+    full.decode(bl);
+    EXPECT_EQ(kept ? descents : default_descents,
+              full.crush->get_msr_descents());
+    EXPECT_EQ(kept ? collision_tries : default_collision_tries,
+              full.crush->get_msr_collision_tries());
+
+    // a kernel client lacks SERVER_OCTOPUS, a client of the previous
+    // release lacks the latest release bit
+    for (uint64_t peer : {CEPH_FEATURES_ALL & ~CEPH_FEATURE_SERVER_OCTOPUS,
+                          CEPH_FEATURES_ALL & ~CEPH_FEATURE_SERVER_VAMPIRE}) {
+      SCOPED_TRACE(peer);
+      bufferlist cbl;
+      crush.encode(cbl, peer & features);
+      CrushWrapper reencoded;
+      auto p = cbl.cbegin();
+      reencoded.decode(p);
+      EXPECT_EQ(kept ? descents : default_descents,
+                reencoded.get_msr_descents());
+      EXPECT_EQ(kept ? collision_tries : default_collision_tries,
+                reencoded.get_msr_collision_tries());
+    }
+  }
+}
+
 // From the commit on an OSD needs OSD_STRETCH_ZONES to connect; a client
 // never does
 TEST_F(OSDMapTest, OsdFeaturesRequireStretchZonesOnceCommitted) {

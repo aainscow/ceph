@@ -3659,6 +3659,9 @@ uint64_t OSDMap::get_encoding_features() const
   if (require_osd_release < ceph_release_t::tentacle) {
     f &= ~CEPH_FEATURE_SERVER_TENTACLE;
   }
+  if (require_osd_release < ceph_release_t::squid) {
+    f &= ~CEPH_FEATURE_CRUSH_MSR;
+  }
   if (require_osd_release < ceph_release_t::reef) {
     f &= ~CEPH_FEATURE_SERVER_REEF;
   }
