@@ -488,9 +488,10 @@ Automatic Checks
 ----------------
 
 The workflow ``.github/workflows/release-notes-compiler.yml`` on ``main``
-runs the ``check`` command. It runs for each pull request to a branch in
-the list of the workflow that changes ``ReleaseNotes/``,
-``PendingReleaseNotes`` or ``doc/_ext/ceph_release_notes.py``. The list is
+runs for each pull request to a branch in the list of the workflow. It runs
+the ``check`` command if the pull request changes ``ReleaseNotes/``,
+``PendingReleaseNotes`` or ``doc/_ext/ceph_release_notes.py``. For all other
+pull requests, it passes without a check. The list is
 ``branches`` of the ``pull_request_target`` trigger in the workflow file.
 It has ``main`` and the release branches. A release branch does not need
 its own copy of the workflow. A pull request to an older branch that is

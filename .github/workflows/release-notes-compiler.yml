@@ -1,5 +1,8 @@
 ---
 name: "Check release notes"
+# This is a required check. Do not add a "paths" filter: GitHub does not report
+# the check for a pull request that the filter excludes, and the pull request
+# then cannot merge. The first step of the job finds the changed files instead.
 on:
   pull_request_target:
     branches:
@@ -12,10 +15,6 @@ on:
       - opened
       - synchronize
       - reopened
-    paths:
-      - 'ReleaseNotes/**'
-      - 'PendingReleaseNotes'
-      - 'doc/_ext/ceph_release_notes.py'
 permissions:
   contents: read
   pull-requests: read
@@ -35,12 +34,35 @@ jobs:
     if: github.repository == 'ceph/ceph'
     timeout-minutes: 10
     steps:
+      # The other steps run only if the pull request changes the release
+      # notes. GitHub lists at most 3000 files, so check a pull request
+      # that reaches this limit.
+      - name: Find changes of the release notes
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" \
+                    --paginate --jq '.[] | [.filename, .previous_filename // empty] | @json')
+          relevant=$(jq -rs '
+            length >= 3000 or
+            any(.[][]; startswith("ReleaseNotes/") or
+                       . == "PendingReleaseNotes" or
+                       . == "doc/_ext/ceph_release_notes.py")' <<< "$files")
+          if [ "$relevant" != true ]; then
+            echo "::notice::This pull request does not change the release notes."
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+
       # GitHub makes the merge commit of the pull request into its base
       # branch after some time. "mergeable" is null until then. After a
       # push, GitHub can still give the merge commit of an earlier head for
       # some time. Thus parent 2 of the merge commit must be the head.
       - name: Find the merge commit
         id: merge
+        if: steps.changes.outputs.relevant == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -79,6 +101,7 @@ jobs:
           echo "head=$head" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the note files of the merge commit
+        if: steps.changes.outputs.relevant == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ steps.merge.outputs.merge }}
@@ -97,6 +120,7 @@ jobs:
       # head of the pull request.
       - name: Find the format of the base branch
         id: format
+        if: steps.changes.outputs.relevant == 'true'
         working-directory: pr
         env:
           HEAD_SHA: ${{ steps.merge.outputs.head }}
@@ -145,7 +169,7 @@ jobs:
           fi
 
       - name: Check a base branch without the release notes script
-        if: steps.format.outputs.format != 'new'
+        if: steps.changes.outputs.relevant == 'true' && steps.format.outputs.format != 'new'
         working-directory: pr
         env:
           FORMAT: ${{ steps.format.outputs.format }}
