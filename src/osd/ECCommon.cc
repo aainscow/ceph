@@ -1062,6 +1062,12 @@ void ECCommon::RMWPipeline::start_rmw(OpRef op) {
     !op->can_zone_replicate_without_reads(sinfo);
   waiting_commit.push_back(op);
 
+  if (op->is_zone_replicate() && op->plan.plans.empty()) {
+    dispatch_ready(*op);
+    try_finish_rmw();
+    return;
+  }
+
   for (auto &plan: op->plan.plans) {
     ECExtentCache::OpRef cache_op = extent_cache.prepare(plan.hoid,
       plan.to_read,
@@ -1271,46 +1277,74 @@ void ECCommon::RMWPipeline::cache_ready(Op &op) {
   shard_id_set remote_zone_shards;
   std::map<int, ec_zone_read_sources_t> read_sources;
 
+  if (op.is_roll_forward() && !pending_delegated_roll_forward.empty() &&
+      (!op.delegate_write || zone_primaries.empty())) {
+    pending_roll_forward.insert(pending_delegated_roll_forward.begin(),
+                                pending_delegated_roll_forward.end());
+    pending_delegated_roll_forward.clear();
+  }
+
   if (op.delegate_write && sinfo.get_num_zones() > 1 &&
       !zone_primaries.empty()) {
     const pg_shard_t whoami = get_parent()->whoami_shard();
     const int my_zone = sinfo.get_shard_zone(whoami.shard);
-    if (op.fence_zone_reads) {
-      for (const auto &[crush_zone, primary] : zone_primaries) {
-        const int zone = sinfo.get_shard_zone(primary.shard);
-        if (zone == my_zone || direct_write_zones.contains(zone)) {
-          continue;
+    if (op.is_roll_forward()) {
+      // A zone with any direct write needs direct roll-forwards as well.
+      auto direct_zones = direct_write_zones;
+      for (const auto &pg_shard :
+           get_parent()->get_acting_recovery_backfill_shards()) {
+        if (pending_roll_forward.contains(pg_shard.shard)) {
+          direct_zones.insert(sinfo.get_shard_zone(pg_shard.shard));
         }
-        auto &sources = read_sources[zone];
-        for (const auto &cache_op : op.cache_ops) {
-          const auto &oid = cache_op->get_hoid();
-          auto &approved = sources[oid];
-          for (const auto &peer : get_parent()->get_acting_shards()) {
-            if (sinfo.get_shard_zone(peer.shard) == zone) {
-              const auto *missing = get_parent()->maybe_get_shard_missing(peer);
-              if (missing && !missing->is_missing(oid) &&
-                  get_osdmap()->is_up(peer.osd)) {
-                approved.insert(peer);
+      }
+      for (const auto shard : pending_delegated_roll_forward) {
+        if (direct_zones.contains(sinfo.get_shard_zone(shard))) {
+          pending_roll_forward.insert(shard);
+        } else {
+          remote_zone_shards.insert(shard);
+        }
+      }
+      pending_delegated_roll_forward.clear();
+    } else {
+      if (op.fence_zone_reads) {
+        for (const auto &[crush_zone, primary] : zone_primaries) {
+          const int zone = sinfo.get_shard_zone(primary.shard);
+          if (zone == my_zone || direct_write_zones.contains(zone)) {
+            continue;
+          }
+          auto &sources = read_sources[zone];
+          for (const auto &cache_op : op.cache_ops) {
+            const auto &oid = cache_op->get_hoid();
+            auto &approved = sources[oid];
+            for (const auto &peer : get_parent()->get_acting_shards()) {
+              if (sinfo.get_shard_zone(peer.shard) == zone) {
+                const auto *missing = get_parent()->maybe_get_shard_missing(peer);
+                if (missing && !missing->is_missing(oid) &&
+                    get_osdmap()->is_up(peer.osd)) {
+                  approved.insert(peer);
+                }
               }
             }
-          }
-          if (approved.size() < sinfo.get_k() || !approved.contains(primary)) {
-            read_sources.erase(zone);
-            break;
+            if (approved.size() < sinfo.get_k() || !approved.contains(primary)) {
+              read_sources.erase(zone);
+              break;
+            }
           }
         }
       }
-    }
-    for (const auto &pg_shard : get_parent()->get_acting_shards()) {
-      const int zone = sinfo.get_shard_zone(pg_shard.shard);
-      if (zone != my_zone && !direct_write_zones.contains(zone) &&
-          (!op.fence_zone_reads || read_sources.contains(zone)) &&
-          std::any_of(zone_primaries.begin(), zone_primaries.end(),
-                      [&](const auto& entry) {
-                        return sinfo.get_shard_zone(entry.second.shard) == zone;
-                      })) {
-        remote_zone_shards.insert(pg_shard.shard);
+      for (const auto &pg_shard : get_parent()->get_acting_shards()) {
+        const int zone = sinfo.get_shard_zone(pg_shard.shard);
+        if (zone != my_zone && !direct_write_zones.contains(zone) &&
+            (!op.fence_zone_reads || read_sources.contains(zone)) &&
+            std::any_of(zone_primaries.begin(), zone_primaries.end(),
+                        [&](const auto& entry) {
+                          return sinfo.get_shard_zone(entry.second.shard) == zone;
+                        })) {
+          remote_zone_shards.insert(pg_shard.shard);
+        }
       }
+      pending_delegated_roll_forward.insert(
+        remote_zone_shards.begin(), remote_zone_shards.end());
     }
   }
 
@@ -1393,6 +1427,9 @@ void ECCommon::RMWPipeline::cache_ready(Op &op) {
       ceph_assert(transaction.empty());
       dout(20) << __func__ << " Skipping transaction for shard " << pg_shard.shard << dendl;
       continue;
+    }
+    if (op.delegate_write && !op.is_roll_forward()) {
+      pending_roll_forward.insert(pg_shard.shard);
     }
     if (!should_send || transaction.empty()) {
       dout(20) << __func__ << " Sending empty transaction for shard " << pg_shard.shard << dendl;
@@ -1503,6 +1540,8 @@ struct ECDummyOp final : ECCommon::RMWPipeline::Op {
     : Op(rmw_pipeline) {
   }
 
+  bool is_roll_forward() const override { return true; }
+
   void generate_transactions(
       ceph::ErasureCodeInterfaceRef &ec_impl,
       pg_t pgid,
@@ -1579,7 +1618,10 @@ void ECCommon::RMWPipeline::finish_rmw(OpRef const &op) {
       const auto nop = std::make_shared<ECDummyOp>(*this);
       nop->hoid = op->hoid;
       nop->trim_to = op->trim_to;
-      nop->pg_committed_to = op->version;
+      nop->pg_committed_to = get_parent()->pgb_is_primary()
+        ? op->version : op->pg_committed_to;
+      nop->delegate_write = get_parent()->pgb_is_primary() &&
+        get_parent()->get_pool().supports_zone_replicate();
       nop->tid = tid;
       nop->reqid = op->reqid;
       nop->pending_cache_ops = 1;
@@ -1607,6 +1649,7 @@ void ECCommon::RMWPipeline::on_change() {
   tid_to_op_map.clear();
   waiting_commit.clear();
   direct_write_zones.clear();
+  pending_delegated_roll_forward.clear();
   next_write_all_shards = false;
   first_write_in_interval = true;
 }

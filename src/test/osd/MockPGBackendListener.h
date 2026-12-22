@@ -549,7 +549,7 @@ std::optional<hobject_t> consider_updating_migration_watermark(
     bool async = false) override {
     // If we have a PeeringState, append the log entries to it
     // This creates proper integration between backend operations and peering state
-    if (peering_state && !logv.empty()) {
+    if (peering_state) {
       peering_state->append_log(
         std::move(logv),
         trim_to,

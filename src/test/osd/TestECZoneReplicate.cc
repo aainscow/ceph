@@ -139,6 +139,10 @@ protected:
     if (!listener) return result;
     for (auto& [osd, mref] : listener->sent_messages_with_dest) {
       if (mref->get_type() == MSG_OSD_EC_ZONE_REPLICATE) {
+        auto zone_op = boost::dynamic_pointer_cast<MOSDECZoneReplicate>(mref);
+        if (!zone_op->op.t) {
+          continue;
+        }
         result.zone_replicate_count++;
         result.zone_replicate_dests.push_back(osd);
       } else if (mref->get_type() == MSG_OSD_EC_WRITE) {
@@ -322,14 +326,14 @@ TEST_F(TestECZoneReplicate, ZoneReplicateMsgSentOnWrite) {
 
   EXPECT_EQ(logger->get(l_osd_stretch_cross_zone_write_ops) -
               write_ops_before,
-            1u);
+            2u);
   EXPECT_GT(logger->get(l_osd_stretch_cross_zone_write_bytes) -
               write_bytes_before,
             0u);
   const auto latency_after =
     logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
-  EXPECT_EQ(latency_after.second - latency_count_before, 1u)
-    << "The remote Zone Primary reply must add one R2 cross-zone latency sample";
+  EXPECT_EQ(latency_after.second - latency_count_before, 2u)
+    << "The write and roll-forward replies must each add a latency sample";
 }
 
 // Test: NonStretchPoolSendsSubOpWrite
@@ -408,6 +412,8 @@ TEST_F(TestECZoneReplicate, ZonePrimaryFansOutSubOpWrite) {
 
   for (auto& [osd, mref] : zp_listener->sent_messages_with_dest) {
     if (mref->get_type() != MSG_OSD_EC_WRITE) continue;
+    auto subwrite = boost::dynamic_pointer_cast<MOSDECSubOpWrite>(mref);
+    if (subwrite->op.at_version == eversion_t()) continue;
     if (osd >= zone1_zp_osd && osd < 6) {
       subop_to_local_zone++;
     } else {
@@ -483,7 +489,39 @@ TEST_F(TestECZoneReplicate, PendingCommitsCountIsLocalShardsAndRemoteZones) {
   // verify_object(obj_name);
 }
 
+TEST_F(TestECZoneReplicate, RollForwardWaitsForGlobalCommit) {
+  enable_log_trimming = true;
+  ASSERT_TRUE(all_shards_active());
+  const int primary_osd = get_primary_test_pg()->pg_whoami.osd;
+  const int zone_primary_osd = SHARDS_PER_ZONE;
+  vector<eversion_t> previous;
+  for (int osd = SHARDS_PER_ZONE; osd < 2 * SHARDS_PER_ZONE; ++osd) {
+    previous.push_back(get_peering_state(osd)->get_pg_committed_to());
+  }
+
+  event_loop->suspend_from_to_osd(zone_primary_osd, primary_osd);
+  ASSERT_EQ(create_and_write("roll-forward-commit",
+                             string(stripe_unit * k, 'R')), -EINPROGRESS);
+  const auto version = get_primary_test_pg()->get_peering_state()
+    ->get_info().last_update;
+  ASSERT_NE(version, eversion_t());
+  for (int osd = SHARDS_PER_ZONE; osd < 2 * SHARDS_PER_ZONE; ++osd) {
+    auto* ps = get_peering_state(osd);
+    ASSERT_EQ(ps->get_info().last_update, version);
+    EXPECT_EQ(ps->get_pg_committed_to(), previous[osd - SHARDS_PER_ZONE]);
+  }
+
+  event_loop->unsuspend_from_to_osd(zone_primary_osd, primary_osd);
+  event_loop->run_until_idle();
+  EXPECT_EQ(get_primary_test_pg()->get_peering_state()->get_pg_committed_to(),
+            version);
+  for (int osd = SHARDS_PER_ZONE; osd < 2 * SHARDS_PER_ZONE; ++osd) {
+    EXPECT_EQ(get_peering_state(osd)->get_pg_committed_to(), version);
+  }
+}
+
 TEST_F(TestECZoneReplicate, RecoveringZoneWithoutPrimaryReceivesDirectUpdates) {
+  enable_log_trimming = true;
   ScopedConfig cfg_async_recovery("osd_async_recovery_min_cost", "0");
   const string obj_name = "test_recovering_zone";
   const string initial_data(stripe_unit * k, 'A');
@@ -536,10 +574,13 @@ TEST_F(TestECZoneReplicate, RecoveringZoneWithoutPrimaryReceivesDirectUpdates) {
     unsuspend_primary_to_osd(osd);
   }
   event_loop->run_until_idle();
+  ASSERT_EQ(primary_ps->get_pg_committed_to(), primary_ps->get_info().last_update);
   for (int osd : targets) {
     auto* peer_ps = get_peering_state(osd);
     EXPECT_EQ(peer_ps->get_info().last_update,
               primary_ps->get_info().last_update);
+    EXPECT_EQ(peer_ps->get_pg_committed_to(),
+              primary_ps->get_pg_committed_to());
     pg_missing_item missing;
     ASSERT_TRUE(peer_ps->get_pg_log().get_missing().is_missing(
       make_test_object(obj_name), &missing));
@@ -986,7 +1027,7 @@ TEST_F(TestECZoneReplicate, ZoneReplyWaitsForEveryLocalShard) {
   for (const auto& [dest, msg] : zp->sent_messages_with_dest) {
     replies += dest == 0 && msg->get_type() == MSG_OSD_EC_WRITE_REPLY;
   }
-  EXPECT_EQ(replies, 1);
+  EXPECT_EQ(replies, 2);  // write and roll-forward
   verify_object(obj);
   expect_matching_versions(obj);
   EXPECT_FALSE(scrub_object(obj));
@@ -1164,13 +1205,13 @@ TEST_F(TestECZoneReplicateThreeZones, WaitsForBothRemoteZoneReplies) {
     PerfCounters *logger = get_primary_listener()->get_logger();
     const auto latency =
       logger->get_tavg_ns(l_osd_stretch_cross_zone_write_lat);
-    EXPECT_EQ(latency.second - latency_count_before, 2u)
-      << "The two remote Zone Primary replies must add two latency samples";
+    EXPECT_EQ(latency.second - latency_count_before, 4u)
+      << "Writes and roll-forwards to both remote zones add latency samples";
   }
   EXPECT_EQ(logger->get(l_osd_stretch_cross_zone_write_ops) -
               write_ops_before,
-            2u)
-    << "One Zone Primary transaction must be counted for each remote zone";
+            4u)
+    << "One write and one roll-forward are counted for each remote zone";
   EXPECT_GT(logger->get(l_osd_stretch_cross_zone_write_bytes) -
               write_bytes_before,
             0u);

@@ -658,9 +658,10 @@ struct ECCommon {
       /// cache_ready() uses this to restrict fan-out to local-zone shards only.
       virtual bool is_zone_replicate() const { return false; }
 
-      /// Returns false for roll-forward dummy ops that carry no transaction
-      /// and must not trigger MOSDECZoneReplicate fan-out.
+      /// Whether this operation carries a transaction for delegated writes.
       virtual bool needs_zone_replicate() const { return false; }
+
+      virtual bool is_roll_forward() const { return false; }
 
       virtual bool can_zone_replicate_without_reads(
           const ECUtil::stripe_info_t &) const { return false; }
@@ -794,6 +795,8 @@ struct ECCommon {
     // Set of shards that will need a dummy transaction for the final
     // roll forward
     std::set<shard_id_t> pending_roll_forward;
+    /// Acting shards whose writes were delegated to a Zone Primary.
+    std::set<shard_id_t> pending_delegated_roll_forward;
 
     ceph::ErasureCodeInterfaceRef ec_impl;
     const ECUtil::stripe_info_t &sinfo;

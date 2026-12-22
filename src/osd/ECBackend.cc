@@ -492,6 +492,11 @@ void ECBackend::handle_sub_write(
     localt,
     async);
 
+  if (op.at_version == eversion_t() && !get_parent()->pgb_is_primary()) {
+    dout(20) << __func__ << " roll-forward applied pg_committed_to="
+             << get_parent()->get_pg_committed_to() << dendl;
+  }
+
   if (!get_parent()->pg_is_undersized() &&
     whoami_rel_shard() >= sinfo.get_k())
     op.t.set_fadvise_flag(CEPH_OSD_OP_FLAG_FADVISE_DONTNEED);
@@ -1213,7 +1218,7 @@ struct ECClassicalOp : ECCommon::RMWPipeline::Op {
 
 // An Op subclass used on the zone primary side.
 // When shared_t is null this is a roll-forward op; generate_transactions
-// is a NOP and skip_transaction follows ECDummyOp semantics.
+// is a NOP and the committed watermark is sent to every local acting shard.
 struct ECZoneReplicateBackendOp : ECClassicalOp {
   pg_shard_t reply_to;
   std::shared_ptr<PGTransaction> shared_t;
@@ -1262,7 +1267,8 @@ struct ECZoneReplicateBackendOp : ECClassicalOp {
       shard_id_t shard,
       ceph::os::Transaction &transaction) final {
     if (!shared_t) {
-      return !pending_roll_forward.erase(shard);  // ECDummyOp behaviour
+      pending_roll_forward.erase(shard);
+      return false;
     }
     return ECClassicalOp::skip_transaction(pending_roll_forward, shard, transaction);
   }

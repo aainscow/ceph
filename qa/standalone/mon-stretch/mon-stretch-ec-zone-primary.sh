@@ -41,6 +41,87 @@ function capture_cross_zone_write_perf() {
         }' "$dir"/osd.*."$label".perf.json
 }
 
+function TEST_healthy_2zone_ec_idle_roll_forward() {
+    local dir=$1
+    local pool=ec-stretch-roll-forward
+    local object=idle-roll-forward
+    local pgid primary primary_zone remote_zone zone_primary= osd zone version
+    local all_advanced attempt
+    local -a remote_osds=()
+
+    two_zone_cluster "$dir" 3 || return 1
+    ceph tell osd.* config set debug_osd 20/20 || return 1
+    ceph tell osd.* config set debug_ms 1/1 || return 1
+    ceph osd set noscrub || return 1
+    ceph osd set nodeep-scrub || return 1
+    ceph osd erasure-code-profile set ec-roll-forward-profile \
+        plugin=isa k=2 m=1 stripe_unit=4096 || return 1
+    ceph osd crush rule create-replicated roll_forward_replicated_rule \
+        default datacenter || return 1
+    ceph mon enable_stretch_mode c roll_forward_replicated_rule datacenter \
+        || return 1
+    wait_for_stretch_state 0 0 || return 1
+    ceph osd pool create "$pool" erasure ec-roll-forward-profile \
+        --num_zones 2 --pg_num 1 --pgp_num 1 || return 1
+    ceph osd pool set "$pool" pg_autoscale_mode off || return 1
+    ceph osd pool application enable "$pool" rados || return 1
+    wait_for_clean || return 1
+
+    pgid=$(get_pg "$pool" "$object") || return 1
+    ceph osd map "$pool" "$object" -f json > "$dir/placement.json" || return 1
+    primary=$(jq -er '.acting_primary' "$dir/placement.json") || return 1
+    primary_zone=$(ceph osd find "$primary" -f json |
+        jq -er '.crush_location.datacenter') || return 1
+    case "$primary_zone" in
+        dc1) remote_zone=dc2 ;;
+        dc2) remote_zone=dc1 ;;
+        *) echo "unexpected primary zone: $primary_zone" >&2; return 1 ;;
+    esac
+    for osd in $(jq -r '.acting[]' "$dir/placement.json"); do
+        zone=$(ceph osd find "$osd" -f json |
+            jq -er '.crush_location.datacenter') || return 1
+        if [ "$zone" = "$remote_zone" ]; then
+            remote_osds+=("$osd")
+            [ -n "$zone_primary" ] || zone_primary=$osd
+        fi
+    done
+    [ "${#remote_osds[@]}" -eq 3 ] && [ -n "$zone_primary" ] || return 1
+
+    dd if=/dev/urandom of="$dir/write-data" bs=8192 count=1 status=none \
+        || return 1
+    rados -p "$pool" put "$object" "$dir/write-data" || return 1
+    ceph pg "$pgid" query -f json > "$dir/pg-after-write.json" || return 1
+    version=$(jq -er '.info | select(.last_user_version == 1) | .last_update |
+        select(. != "0\u00270")' "$dir/pg-after-write.json") || return 1
+
+    for attempt in $(seq 1 30); do
+        all_advanced=true
+        for osd in "${remote_osds[@]}"; do
+            CEPH_ARGS='' ceph --admin-daemon "$(get_asok_path "osd.$osd")" \
+                log flush >/dev/null || return 1
+            # The PG prefix omits pct when it equals last_update.
+            if ! grep -F "pg[$pgid" "$dir/osd.$osd.log" |
+                grep -F " v $version " | grep -F " crt=$version " |
+                grep -F ' active' | grep -v ' pct=' |
+                grep -Fq 'handle_sub_write queue_transactions='; then
+                all_advanced=false
+            fi
+        done
+        [ "$all_advanced" = true ] && break
+        sleep 1
+    done
+    if [ "$all_advanced" != true ]; then
+        echo "remote shards did not advance pg_committed_to to $version" >&2
+        return 1
+    fi
+    grep -F 'MOSDECZoneReplicate' "$dir/osd.$zone_primary.log" |
+        grep -F "at_version=0'0" |
+        grep -F "pg_committed_to=$version" || return 1
+    ceph pg "$pgid" query -f json |
+        jq -e '.state == "active+clean"' >/dev/null || return 1
+    echo "PASS: osd.$zone_primary and remote shards advanced PCT to $version"
+}
+
 function TEST_healthy_2zone_ec_write() {
     local dir=$1
     local pool=ec-stretch
