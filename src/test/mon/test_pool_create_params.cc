@@ -630,26 +630,25 @@ TEST_F(PoolParamsTest, DefaultsPass) {
 // Test failure when num_zones is 0, naming the option when it is a default
 TEST_F(PoolParamsTest, NumZonesZeroFails) {
   EXPECT_EQ(-EINVAL, check(with({{"num_zones", int64_t(0)}})));
-  EXPECT_EQ("num_zones must be from 1 to 2", ss.str());
+  EXPECT_EQ("num_zones must be from 1 to 3", ss.str());
   PoolCreateParams p = defaults();
   p.num_zones = 0;
   EXPECT_EQ(-EINVAL, check(p));
-  EXPECT_EQ("num_zones must be from 1 to 2 (osd_pool_default_num_zones)",
+  EXPECT_EQ("num_zones must be from 1 to 3 (osd_pool_default_num_zones)",
             ss.str());
 }
 
-// Test failure for more than two zones, which are not supported
-TEST_F(PoolParamsTest, NumZonesThreeFails) {
-  EXPECT_EQ(-EINVAL, check(with({{"num_zones", int64_t(3)}})));
-  EXPECT_EQ("num_zones must be from 1 to 2", ss.str());
-  EXPECT_TRUE(stretch_calls.empty());
+// Test three-zone pool support
+TEST_F(PoolParamsTest, NumZonesThreeSucceeds) {
+  EXPECT_EQ(0, check(with({{"num_zones", int64_t(3)}})));
 }
 
-// Test more than two zones are accepted when a test raises the limit
-TEST_F(PoolParamsTest, NumZonesThreeWithRaisedLimit) {
+// Test more than three zones are not supported
+TEST_F(PoolParamsTest, NumZonesFourFails) {
   PoolCreateCluster c = cluster();
   c.max_num_zones = 3;
-  EXPECT_EQ(0, check(with({{"num_zones", int64_t(3)}}), c)) << ss.str();
+  EXPECT_EQ(-EINVAL, check(with({{"num_zones", int64_t(4)}}), c));
+  EXPECT_EQ("num_zones must be from 1 to 3", ss.str());
 }
 
 // Test an EC pool of up to 128 OSDs in each PG is accepted

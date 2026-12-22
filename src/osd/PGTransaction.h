@@ -47,6 +47,7 @@ public:
 
   class ObjectOperation {
   public:
+    uint64_t get_encoded_bytes() const;
     struct Init
     {
       struct None {};
@@ -500,9 +501,10 @@ public:
     std::string& key_begin,        ///< [in] first key in range
     std::string& key_end           ///< [in] first key past range, range is [first,last)
     ) {
+    using ceph::encode;
     ceph::buffer::list bl;
-    ::encode(key_begin, bl);
-    ::encode(key_end, bl);
+    encode(key_begin, bl);
+    encode(key_end, bl);
     omap_rmkeyrange(hoid, bl);
   }
   void omap_setheader(
@@ -526,6 +528,12 @@ public:
     }
     return ret;
   }
+
+  /// Exact size of PGTransaction::encode() without serializing the transaction.
+  uint64_t get_encoded_bytes() const;
+
+  /// Serialize PGTransaction for regression testing get_encoded_bytes().
+  uint64_t get_encoded_bytes_test() const;
 
   void nop(
     const hobject_t &hoid ///< [in] obj to which we are doing nothing
@@ -753,6 +761,19 @@ public:
       }
     }
   }
+
+  // Encode/decode op_map for inter-zone replication.
+  // obc_map is NOT encoded — it holds live pointers the receiver reconstructs locally.
+  void encode(ceph::buffer::list &bl) const;
+  void decode(ceph::buffer::list::const_iterator &bl);
+
+private:
+  // Wire discriminant for InitType — values must remain stable.
+  enum class InitTag : uint8_t { None = 0, Create = 1, Clone = 2, Rename = 3 };
+
+  static void encode_op(const ObjectOperation &op, ceph::buffer::list &bl);
+  static void decode_op(ObjectOperation &op,
+                        ceph::buffer::list::const_iterator &bl);
 };
 using PGTransactionUPtr = std::unique_ptr<PGTransaction>;
 
