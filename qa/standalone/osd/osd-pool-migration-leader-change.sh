@@ -51,22 +51,37 @@ function wait_for_leader() {
 
 # mon.a, the leader, takes a change to the source pool into its pending map,
 # cannot commit it because mon.b and mon.c are stopped, and loses the
-# leadership to mon.b
+# leadership to mon.b.  mon.a holds the change back if it has a proposal in
+# flight when mon.b and mon.c stop, or begins one before the change arrives,
+# so another try enables another application, once mon.b and mon.c have
+# resumed and the held-back one has been committed and disabled again.
 function strand_pending_source_pool_on_mon_a() {
     local dir=$1
+    local attempt
     local ok=0
 
-    kill -STOP $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
-    CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
-        timeout 30 ceph osd pool application enable .migrate-1 pending --yes-i-really-mean-it &
-    local cli=$!
-    for i in $(seq 1 20) ; do
-        if grep -q 'prepare_update mon_command.*osd pool application enable' $dir/mon.a.log ; then
-            ok=1
+    for attempt in $(seq 1 10) ; do
+        kill -STOP $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
+        CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
+            timeout 30 ceph osd pool application enable .migrate-1 pending$attempt --yes-i-really-mean-it &
+        local cli=$!
+        for i in $(seq 1 5) ; do
+            if grep -q "prepare_update mon_command.*osd pool application enable.*\"app\": \"pending$attempt\"" $dir/mon.a.log ; then
+                ok=1
+                break
+            fi
+            sleep 1
+        done
+        if [ $ok = 1 ] ; then
             break
         fi
-        sleep 1
+        kill -CONT $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
+        wait $cli
+        wait_for_quorum 300 3 || return 1
+        wait_for_leader a || return 1
+        ceph osd pool application disable .migrate-1 pending$attempt --yes-i-really-mean-it || return 1
     done
+    test $ok = 1 || return 1
     kill -STOP $(cat $dir/mon.a.pid)
     kill -CONT $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
     wait_for_leader b && ceph mon add disallowed_leader a || ok=0
