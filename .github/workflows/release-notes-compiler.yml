@@ -32,10 +32,9 @@ jobs:
     # runs a file of the "pr" checkout, and do not give a secret to a step.
     name: "Check release notes"
     runs-on: ubuntu-latest
-    if: >-
-      github.repository == 'ceph/ceph' &&
-      (github.event.action != 'labeled' ||
-       github.event.label.name == 'retest-release-notes')
+    # Do not add a condition on the label: GitHub counts a skipped job as a
+    # success, so any other label would satisfy this required check.
+    if: github.repository == 'ceph/ceph'
     timeout-minutes: 10
     steps:
       # These are the paths of the former "paths" filter. A rename counts
