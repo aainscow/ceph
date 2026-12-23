@@ -57,6 +57,16 @@ function strand_pending_source_pool_on_mon_a() {
     local ok=0
 
     kill -STOP $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
+    # DNM: mon.a begins a proposal that cannot commit before the change arrives
+    # DNM: flush first, or lines buffered before the stop land after $start
+    CEPH_ARGS='' ceph --admin-daemon $(get_asok_path mon.a) log flush || return 1
+    local start=$(wc -l < $dir/mon.a.log)
+    CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
+        timeout 30 ceph log "a proposal in flight" &
+    for i in $(seq 1 20) ; do
+        tail -n +$start $dir/mon.a.log | grep -q ' begin for ' && break
+        sleep 0.5
+    done
     CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
         timeout 30 ceph osd pool application enable .migrate-1 pending --yes-i-really-mean-it &
     local cli=$!
@@ -71,6 +81,9 @@ function strand_pending_source_pool_on_mon_a() {
     kill -CONT $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
     wait_for_leader b && ceph mon add disallowed_leader a || ok=0
     kill -CONT $(cat $dir/mon.a.pid)
+    # DNM: what mon.a did after the trigger
+    CEPH_ARGS='' ceph --admin-daemon $(get_asok_path mon.a) log flush
+    tail -n +$start $dir/mon.a.log | grep -aE ' begin for |commit_start|commit_finish|handle_accept|accept_timeout|lease_ack_timeout|lease_timeout|call_election|bootstrap|win_election|lose_election|prepare_update mon_command|a proposal in flight' | head -100 | sed 's/^/DIAG /'
     wait $cli
     test $ok = 1
 }
