@@ -33,6 +33,8 @@ tasks:
       - \(POOL_APP_NOT_ENABLED\)
       - marked LAGGY
     conf:
+      mgr:
+        mgr stats period: 60
       osd:
         osd min pg log entries: 5
         osd max pg log entries: 5
