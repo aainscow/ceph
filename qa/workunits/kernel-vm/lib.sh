@@ -292,7 +292,7 @@ kvt_vm_send() {
 kvt_vm_kill() {
     local pid
     pid=$(cat "$KVT_CACHE/run/$1/pid" 2>/dev/null) || return 0
-    pkill -P "$pid" -x timeout 2>/dev/null
+    pkill -P "$pid" -x timeout 2>/dev/null || true
     while kvt_vm_running "$1" && kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
     return 0
 }
@@ -428,10 +428,10 @@ kvt_settle_start() {
           rados -p "$1" bench 60 write -b 4096 -t 2 --max-objects $((n * 4)) \
               --no-cleanup > /dev/null 2>&1 &
           w=$!
-          wait $w
+          wait $w || true
           sleep 1 &
           w=$!
-          wait $w
+          wait $w || true
       done ) &
     KVT_SETTLE_PID=$!
 }
