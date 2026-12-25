@@ -131,6 +131,9 @@ for f in ${KVT_MIG_STEPS:-0.25 0.5 0.75}; do
     mig pulse $pool "$f" || rc=$?
     case $rc in
         0) echo "hold: the migrating PGs have moved $f of their objects, for ${hold}s"
+           # the ops of the objects that moved fill the histories
+           mig snap "$ops" "$gid" "$prefix"
+           kvt_keep_op_history
            sleep "$hold"
            mig snap "$ops" "$gid" "$prefix"
            steps=$((steps + 1)) ;;
@@ -147,6 +150,8 @@ ceph osd unset norecover > /dev/null
 t0=$(date +%s)
 mig_wait_done "${KVT_MIG_TIMEOUT:-3600}" || kvt_fail "the migration did not finish: $mig_state"
 echo "the rest of the migration took $(( $(date +%s) - t0 ))s"
+mig snap "$ops" "$gid" "$prefix"
+kvt_keep_op_history
 sleep "${KVT_MIG_AFTER:-30}"
 kvt_vm_send $vm stop || true
 kvt_vm_wait $vm || kvt_fail "the guest's loop (wrong data, read errors or request timeouts)"

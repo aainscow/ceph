@@ -351,8 +351,17 @@ kvt_vm_run() {
 
 # ---- the cluster side of a test ----
 
-# Keep enough op history on the OSDs for kvt_osd_ops to see a test's reads.
+# kvt_keep_op_history: the OSDs keep the ops from here on (kvt_osd_ops,
+# kvt_ops.py, kvt_mig.py snap) and forget those before.  An OSD at its limit
+# keeps its longest ops: what a fill, a migration or an earlier test left
+# in a history keeps out the short reads a test wants to see.
 kvt_keep_op_history() {
+    local osd
+    ceph tell 'osd.*' injectargs --osd_op_history_size=0 > /dev/null
+    for osd in $(ceph osd ls); do
+        # a dump trims the history to its size
+        ceph tell "osd.$osd" dump_historic_ops > /dev/null 2>&1 || true
+    done
     ceph tell 'osd.*' injectargs --osd_op_history_size=20000 \
         --osd_op_history_duration=3600 > /dev/null
 }

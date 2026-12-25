@@ -318,6 +318,8 @@ def cmd_ops(path, src_id):
 W_LINE = re.compile(r"MF-W (\d+) (\d+) (OK|ERR|BAD) uptime=([\d.]+) ?(.*)")
 FULL_LINE = re.compile(r"MF-FULL uptime=([\d.]+) pools ?(.*)")
 PAUSED_LINE = re.compile(r"MF-PAUSED uptime=([\d.]+) (.*)")
+KLOG = re.compile(r"\[ *\d+\.\d{6}\]")
+END_SLACK = 2.0
 
 
 def cmd_full(console, tgt, prefix, nobjs, grace):
@@ -347,18 +349,25 @@ def cmd_full(console, tgt, prefix, nobjs, grace):
         print(" ".join("full_%s=%d" % kv for kv in out.items()))
         return
     start, end = t_full + grace, t_free if t_free is not None else float("inf")
+    # The guest looks at its map twice a second: a write let go by the map
+    # that lifted the quota can end before the guest says the pool is free.
+    end_in = end - END_SLACK
     ok_in, err_in, resumed = set(), set(), set()
-    errs = err_other = bad = 0
+    errs = err_other = cut = bad = 0
     for obj, res, t, msg in writes:
         if res == "BAD":
             bad += 1
         elif res == "ERR":
             errs += 1
-            if "No space left" not in msg:
+            if "No space left" in msg:
+                pass
+            elif KLOG.search(msg):
+                cut += 1    # a kernel message cut the line short
+            else:
                 err_other += 1
-        if start < t < end:
+        if start < t < end_in:
             (ok_in if res == "OK" else err_in).add(obj)
-        elif t > end and res == "OK":
+        elif t >= end_in and res == "OK":
             resumed.add(obj)
     names = {"%s.%016x" % (prefix, i): i for i in range(nobjs)}
     paused_tgt = paused_other = 0
@@ -389,6 +398,8 @@ def cmd_full(console, tgt, prefix, nobjs, grace):
         "objects with requests held: %s"
         % (t_full, "%.1f" % t_free if t_free is not None else "the end", grace,
            sorted(ok_in), sorted(err_in), sorted(paused_objs)))
+    if cut:
+        log("%d failed writes whose error a kernel message cut short" % cut)
     print(" ".join("full_%s=%d" % kv for kv in out.items()))
 
 
