@@ -39,6 +39,7 @@
 # monitors while it exists.
 set -e
 . "$(dirname "$0")/lib.sh"
+. "$KVT_HOME/mig.sh"
 kvt_setup
 kvt_kernel_has 'DEFINE_CEPH_FEATURE\( *54, *4, *POOL_MIGRATION' ||
     kvt_die "kernel $KVT_SHA cannot follow a pool migration"
@@ -234,8 +235,7 @@ case $old in
 esac
 if [ "$(osdq '"require_pool_migration" in d["flags_set"]')" != True ]; then
     note poolmig
-    ceph osd set-require-min-compat-client pool_migration > /dev/null 2>&1 ||
-        ceph osd set-require-min-compat-client pool_migration --yes-i-really-mean-it > /dev/null
+    mig_require
 fi
 old=$(ceph config get mon $exp)
 case " $old " in

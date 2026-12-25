@@ -18,6 +18,7 @@
 # migrates (ceph PR 73794).
 set -e
 . "$(dirname "$0")/lib.sh"
+. "$KVT_HOME/mig.sh"
 kvt_setup
 kvt_kernel_has 'DEFINE_CEPH_FEATURE\( *54, *4, *POOL_MIGRATION' ||
     kvt_die "kernel $KVT_SHA cannot follow a pool migration"
@@ -76,10 +77,7 @@ else
     wait_resize=600
     read -r -a margs <<< "${KVT_MIG_ARGS:---pg_num 8}"
 fi
-# newer monitors take the feature by name, older ones want the release
-ceph osd set-require-min-compat-client pool_migration ||
-    ceph osd set-require-min-compat-client pool_migration --yes-i-really-mean-it ||
-    ceph osd set-require-min-compat-client vampire --yes-i-really-mean-it
+mig_require
 kvt_wait_clean
 
 limit=${KVT_MIG_TIMEOUT:-1800}

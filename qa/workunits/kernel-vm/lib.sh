@@ -412,19 +412,21 @@ kvt_settle() {
 # kvt_settle_start <pool> / kvt_settle_stop: the same all the time, for a
 # test whose guest writes and reads at once.
 kvt_settle_start() {
-    ( while :; do
-          rados -p "$1" bench 5 write -b 4096 -t 2 --no-cleanup > /dev/null 2>&1 || sleep 1
+    ( trap 'kill $w 2>/dev/null; exit 0' TERM
+      while :; do
+          rados -p "$1" bench 5 write -b 4096 -t 2 --no-cleanup > /dev/null 2>&1 &
+          w=$!
+          wait $w || sleep 1
       done ) &
     KVT_SETTLE_PID=$!
 }
 
 kvt_settle_stop() {
     [ -n "${KVT_SETTLE_PID:-}" ] || return 0
-    pkill -P "$KVT_SETTLE_PID" 2>/dev/null
-    kill "$KVT_SETTLE_PID" 2>/dev/null
-    wait "$KVT_SETTLE_PID" 2>/dev/null
+    # under set -e: none of these may end the test
+    kill "$KVT_SETTLE_PID" 2>/dev/null || true
+    wait "$KVT_SETTLE_PID" 2>/dev/null || true
     KVT_SETTLE_PID=
-    return 0
 }
 
 kvt_wait_clean() {

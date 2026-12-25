@@ -33,38 +33,7 @@ vm=migm
 rounds=${KVT_MIG_MERGE_ROUNDS:-1}
 stuck=${KVT_MIG_STUCK:-60}
 
-mig() { python3 "$KVT_HOME/kvt_mig.py" "$@"; }
-
-# Pool migration is experimental and needs require_min_compat_client
-# pool_migration; mig_undo puts back what mig_prepare changed.
-exp_opt=enable_experimental_unrecoverable_data_corrupting_features
-exp_old= exp_set= req_set=
-mig_prepare() {
-    local f
-    f=$(ceph config get mon $exp_opt)
-    case ",${f//[ ;=]/,}," in
-        *,poolmigration,*|*,\*,*) ;;
-        *) ceph config set mon $exp_opt "${f:+$f,}poolmigration"
-           exp_old=$f exp_set=1 ;;
-    esac
-    # newer monitors take the feature by name, older ones want the release
-    if ! ceph osd dump | grep -q '^flags .*require_pool_migration'; then
-        ceph osd set-require-min-compat-client pool_migration > /dev/null 2>&1 ||
-            ceph osd set-require-min-compat-client pool_migration --yes-i-really-mean-it > /dev/null 2>&1 ||
-            ceph osd set-require-min-compat-client vampire --yes-i-really-mean-it > /dev/null
-        req_set=1
-    fi
-}
-mig_undo() {
-    if [ -n "$exp_set" ] && [ -n "$exp_old" ]; then
-        ceph config set mon $exp_opt "$exp_old" || true
-    elif [ -n "$exp_set" ]; then
-        ceph config rm mon $exp_opt || true
-    fi
-    [ -z "$req_set" ] ||
-        ceph osd unset-require-min-compat-client pool_migration > /dev/null 2>&1 || true
-    ceph config rm mon mon_pool_migration_max_pg_ratio || true
-}
+. "$KVT_HOME/mig.sh"
 mig_wait_done() {   # <seconds>
     local end=$(( $(date +%s) + $1 ))
     while :; do
