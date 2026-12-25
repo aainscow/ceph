@@ -66,6 +66,10 @@ def dump(prefix):
         except (subprocess.CalledProcessError, ValueError):
             print('kvt_ops: no op history from osd.%d' % osd, file=sys.stderr)
             continue
+        if len(hist.get('ops', [])) >= hist.get('size', 0) > 0:
+            print('kvt_ops: the op history of osd.%d is full (%d ops): it has '
+                  'dropped its shortest ops' % (osd, hist['size']),
+                  file=sys.stderr)
         for op in hist.get('ops', []):
             p = parse_desc(op.get('description', ''))
             if p and p[2].startswith(prefix):

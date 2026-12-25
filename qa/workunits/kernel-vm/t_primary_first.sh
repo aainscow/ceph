@@ -32,7 +32,8 @@
 #
 # KVT_PF_PROFILES: the pools, as k+m or "zone" (default "2+1 4+2 zone";
 # zone needs two CRUSH hosts and three monitors, and turns on stretch mode
-# in the monitors while its pool exists).  KVT_PF_OUT=0 skips the out step.
+# in the monitors while its pool exists).  KVT_PF_OUT=0 skips the out step,
+# which is also skipped on a cluster with no OSD beyond the first pool's.
 set -e
 . "$(dirname "$0")/lib.sh"
 kvt_setup
@@ -264,6 +265,12 @@ pf_profile() {
     pm_do "$vm1" write 1 && kvt_settle "$pool" && pm_do "$vm1" check 1 ||
         kvt_fail "$pool: data with every OSD up"
     e0=$(epoch)
+    # osd.$x, the primary of these PGs so far, cannot be asked once it is down
+    python3 "$KVT_HOME/kvt_ops.py" dump "$pre" > "$work/$pool.ops-up"
+    opscheck "$pool" "ops of client $c1 with every OSD up" --client "$c1" \
+        --max-epoch "$e0" --k "$k" --zone-size "$zs" --nonprimary "$np" \
+        --need direct-np-served:pf=1 --need write:pf=1 \
+        "$work/$pool.ops-up" "$work/$pool.pre"
 
     note down "$x"
     ceph osd set-group noout "osd.$x" > /dev/null
@@ -294,10 +301,6 @@ pf_profile() {
     fi
     e2=$(epoch)
     python3 "$KVT_HOME/kvt_ops.py" dump "$pre" > "$work/$pool.ops"
-    opscheck "$pool" "ops of client $c1 with every OSD up" --client "$c1" \
-        --max-epoch "$e0" --k "$k" --zone-size "$zs" --nonprimary "$np" \
-        --need direct-np-served:pf=1 --need write:pf=1 \
-        "$work/$pool.ops" "$work/$pool.pre"
     for c in $c1 $c2; do
         opscheck "$pool" "ops of client $c with the pg_temp" --client "$c" \
             --min-epoch "$e1" --max-epoch "$e2" --k "$k" --zone-size "$zs" \
@@ -310,7 +313,10 @@ pf_profile() {
     sleep 10
     kvt_wait_clean 900 || kvt_fail "$pool: not clean after osd.$x came back"
 
-    if [ -n "$c2" ] && [ "${KVT_PF_OUT:-1}" = 1 ] && [ "$spec" = "${profiles%% *}" ]; then
+    if [ -n "$c2" ] && [ "${KVT_PF_OUT:-1}" = 1 ] && [ "$spec" = "${profiles%% *}" ] &&
+       [ "$(kvt_up_osds)" -le "$zs" ]; then
+        echo "$pool: no OSD to take the shards of one marked out: that step is skipped"
+    elif [ -n "$c2" ] && [ "${KVT_PF_OUT:-1}" = 1 ] && [ "$spec" = "${profiles%% *}" ]; then
         note in "$y"
         ceph osd out "$y" > /dev/null
         echo "$pool: osd.$y, shard 1 of $pg0, is out"
@@ -329,11 +335,11 @@ pf_profile() {
         pm_do "$vm2" check 3 || kvt_fail "$pool: data read with osd.$y out"
         pm_do "$vm2" write 4 && kvt_settle "$pool" && pm_do "$vm2" check 4 ||
             kvt_fail "$pool: data written and read with osd.$y out"
-        python3 "$KVT_HOME/kvt_ops.py" dump "$pre" > "$work/$pool.ops"
+        python3 "$KVT_HOME/kvt_ops.py" dump "$pre" > "$work/$pool.ops-out"
         opscheck "$pool" "ops of client $c2 with osd.$y out" --client "$c2" \
             --min-epoch "$e3" --max-epoch "$(epoch)" --k "$k" --zone-size "$zs" \
             --nonprimary "$np" --need direct-served:out=1 --need write:out=1 \
-            "$work/$pool.ops" "$work/$pool.out.tagged"
+            "$work/$pool.ops-out" "$work/$pool.out.tagged"
         ceph osd in "$y" > /dev/null
     fi
     [ -z "$c2" ] || pm_end "$vm2" || kvt_fail "$pool: the second guest"

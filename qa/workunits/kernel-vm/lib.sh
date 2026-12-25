@@ -357,6 +357,11 @@ kvt_keep_op_history() {
         --osd_op_history_duration=3600 > /dev/null
 }
 
+kvt_up_osds() {
+    ceph osd stat -f json |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["num_up_osds"])'
+}
+
 # kvt_ec_pool <pool> <k> <m> [stripe_unit] [application] [pg_num]: an EC
 # pool with overwrites and EC optimizations (what direct and split reads
 # need), failure domain osd.  The chunk size is 4096 unless given, so a
@@ -364,7 +369,7 @@ kvt_keep_op_history() {
 kvt_ec_pool() {
     local pool=$1 k=$2 m=$3 su=${4:-4096} app=${5:-rbd} pgs=${6:-8} up
     # its PGs would never become active, and the first write would hang
-    up=$(ceph osd stat -f json | python3 -c 'import json, sys; print(json.load(sys.stdin)["num_up_osds"])')
+    up=$(kvt_up_osds)
     [ "$up" -ge $((k + m)) ] ||
         kvt_die "pool $pool is EC $k+$m and needs $((k + m)) OSDs: $up are up"
     ceph osd erasure-code-profile set "kvt-$pool" k="$k" m="$m" \
@@ -401,22 +406,32 @@ kvt_image() {
     echo "$prefix"
 }
 
-# kvt_settle <pool> [seconds]: write to every PG of the pool, so that the
-# shards hear that the writes before this committed and serve direct reads
-# of them.  See kvt_osd_ops.
+# kvt_settle <pool>: write to every PG of the pool, so that the shards hear
+# that the writes before this committed and serve direct reads of them.  See
+# kvt_osd_ops.  A fixed number of writes, 32 for each PG: a burst as long as
+# a fast cluster takes fills the OSDs' op histories, which then drop the
+# shortest ops, the reads a test wants to see.
 kvt_settle() {
-    rados -p "$1" bench "${2:-2}" write -b 4096 -t 8 --no-cleanup > /dev/null 2>&1 ||
-        kvt_die "cannot write filler to pool $1"
+    local n
+    n=$(ceph osd pool get "$1" pg_num | awk '{ print $2 }')
+    rados -p "$1" bench 60 write -b 4096 -t 8 --max-objects $((n * 32)) \
+        --no-cleanup > /dev/null 2>&1 || kvt_die "cannot write filler to pool $1"
 }
 
-# kvt_settle_start <pool> / kvt_settle_stop: the same all the time, for a
-# test whose guest writes and reads at once.
+# kvt_settle_start <pool> / kvt_settle_stop: the same about once a second,
+# for a test whose guest writes and reads at once.
 kvt_settle_start() {
+    local n
+    n=$(ceph osd pool get "$1" pg_num | awk '{ print $2 }')
     ( trap 'kill $w 2>/dev/null; exit 0' TERM
       while :; do
-          rados -p "$1" bench 5 write -b 4096 -t 2 --no-cleanup > /dev/null 2>&1 &
+          rados -p "$1" bench 60 write -b 4096 -t 2 --max-objects $((n * 4)) \
+              --no-cleanup > /dev/null 2>&1 &
           w=$!
-          wait $w || sleep 1
+          wait $w
+          sleep 1 &
+          w=$!
+          wait $w
       done ) &
     KVT_SETTLE_PID=$!
 }
@@ -456,7 +471,11 @@ kvt_osd_ops() {
         python3 -c '
 import json, re, sys
 osd, prefix = sys.argv[1], sys.argv[2]
-for op in json.load(sys.stdin).get("ops", []):
+hist = json.load(sys.stdin)
+if len(hist.get("ops", [])) >= hist.get("size", 0) > 0:
+    print("osd.%s: the op history is full: it has dropped its shortest ops" % osd,
+          file=sys.stderr)
+for op in hist.get("ops", []):
     d = op.get("description", "")
     m = re.search(r":(" + re.escape(prefix) + r"[^: ]*):\S* (\[.*\]) snapc .* ([a-z_+?]+) e\d+", d)
     if m:
