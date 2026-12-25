@@ -4,7 +4,7 @@
 # (the kernel learns a new size from the notify that a resize sends to the
 # image header's watchers), MW-LINGER uptime=<t> <osd> <pg> <object>
 # <register_gen> <state> whenever one of the image's linger requests changes
-# (debugfs osdc; the PG is in the pool the watch is sent to), and MW-MAP
+# (debugfs osdc; the PG is the one the watch is sent to), and MW-MAP
 # with the pool_migration lines of the kernel's map when they change.
 # Writes a BLK block at offset 8 KiB of each of OBJS objects, prints
 # MW-READY, then until the host sends "stop" (or MAXT seconds pass) goes
@@ -33,7 +33,7 @@ echo "MW-CLIENT $(sed 's/^client//' /sys/bus/rbd/devices/$KC_RBD_ID/client_id)"
             size=$s
         fi
         l=$(awk -F'\t' '/^LINGER REQUESTS/ { l = 1; next } /^BACKOFFS/ { l = 0 }
-                l && NF > 8 { print $2, $3, $8, $(NF-3), $NF }' \
+                l && NF > 8 { print $2, $4, $8, $(NF-3), $NF }' \
                 /sys/kernel/debug/ceph/*/osdc 2>/dev/null)
         if [ "$l" != "$linger" ]; then
             echo "$l" | sed "s/^/MW-LINGER uptime=$(mw_up) /"

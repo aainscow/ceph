@@ -1,0 +1,21 @@
+overrides:
+  ceph:
+    log-ignorelist:
+    - overall HEALTH_
+    # the header's primary is marked down, then out
+    - \(OSD_DOWN\)
+    - \(OSD_FLAGS\)
+    - \(PG_
+    - \(OBJECT_
+    - but it is still running
+    - wrongly marked me down
+    # the pool is full by its quota while a guest maps an image of it
+    - \(POOL_FULL\)
+    - reached quota
+tasks:
+- workunit:
+    clients:
+      client.0:
+      - kernel-vm/build.sh
+      - kernel-vm/t_watch_follow.sh
+      - kernel-vm/cleanup.sh
