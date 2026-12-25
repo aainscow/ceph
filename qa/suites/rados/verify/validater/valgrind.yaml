@@ -24,6 +24,9 @@ overrides:
         osd fast shutdown: false
         debug bluestore: 1
         debug bluefs: 1
+        # under memcheck a busy OSD takes up to 7.6 s to commit a large
+        # omap transaction; the default 5 s raises BLUESTORE_SLOW_OP_ALERT
+        bluestore log op age: 10
     log-ignorelist:
       - overall HEALTH_
 # valgrind is slow.. we might get PGs stuck peering etc
