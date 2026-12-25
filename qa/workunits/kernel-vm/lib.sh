@@ -362,10 +362,15 @@ kvt_keep_op_history() {
 # need), failure domain osd.  The chunk size is 4096 unless given, so a
 # test's offsets mean the same on every cluster.
 kvt_ec_pool() {
-    local pool=$1 k=$2 m=$3 su=${4:-4096} app=${5:-rbd} pgs=${6:-8}
+    local pool=$1 k=$2 m=$3 su=${4:-4096} app=${5:-rbd} pgs=${6:-8} up
+    # its PGs would never become active, and the first write would hang
+    up=$(ceph osd stat -f json | python3 -c 'import json, sys; print(json.load(sys.stdin)["num_up_osds"])')
+    [ "$up" -ge $((k + m)) ] ||
+        kvt_die "pool $pool is EC $k+$m and needs $((k + m)) OSDs: $up are up"
     ceph osd erasure-code-profile set "kvt-$pool" k="$k" m="$m" \
         crush-failure-domain=osd stripe_unit="$su" > /dev/null
     ceph osd pool create "$pool" "$pgs" "$pgs" erasure "kvt-$pool" > /dev/null
+    ceph osd pool set "$pool" pg_autoscale_mode off > /dev/null
     ceph osd pool set "$pool" allow_ec_overwrites true > /dev/null
     ceph osd pool set "$pool" allow_ec_optimizations true > /dev/null
     ceph osd pool application enable "$pool" "$app" > /dev/null
@@ -376,6 +381,7 @@ kvt_ec_pool() {
 # kvt_rep_pool <pool> [size]
 kvt_rep_pool() {
     ceph osd pool create "$1" 8 8 replicated > /dev/null
+    ceph osd pool set "$1" pg_autoscale_mode off > /dev/null
     [ -z "${2:-}" ] || ceph osd pool set "$1" size "$2" > /dev/null
     ceph osd pool application enable "$1" rbd > /dev/null
 }
@@ -524,6 +530,7 @@ kvt_osd_mend_all() {
 kvt_rbd_pool() {
     ceph osd pool ls | grep -qx rbd && return 0
     ceph osd pool create rbd 8 8 replicated > /dev/null
+    ceph osd pool set rbd pg_autoscale_mode off > /dev/null
     rbd pool init rbd
 }
 
