@@ -128,6 +128,11 @@ function migrate_reporting_to_mon_a() {
 
     for id in 0 1 2 ; do
         kill_daemons $dir TERM osd.$id || return 1
+        # DNM: osd.0 may report to any monitor
+        if [ $id = 0 ] ; then
+            activate_osd $dir $id || return 1
+            continue
+        fi
         activate_osd $dir $id --mon-host-override=$CEPH_MON_A || return 1
     done
     ceph osd unset norecover || return 1
