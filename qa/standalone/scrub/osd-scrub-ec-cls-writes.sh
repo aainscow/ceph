@@ -6,7 +6,8 @@
 # CMPEXT+WRITE op waits for async reads; both wait without the PG lock,
 # after write_blocked_by_scrub(). A scrub chunk selected meanwhile must wait
 # until the op's write is logged, or the shards' maps are built on either
-# side of the write and the scrub reports "object info inconsistent".
+# side of the write and the scrub reports "object info inconsistent", or
+# "object info version incorrect" for a shard that partial writes left behind.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU Library Public License as published by
@@ -145,6 +146,7 @@ function _scrub_during_held_read() {
     local dir=$1
     local optimized=$2
     local kind=$3
+    local behind=${4:-false}
     local rounds=${ROUNDS:-5}
     local poolname=ecpool
     local obj=obj
@@ -172,6 +174,7 @@ function _scrub_during_held_read() {
     _wait_for_primary $poolname $obj $primary || return 1
     wait_for_clean || return 1
     _write_client $dir/client.py
+    head -c 16 /dev/zero | tr '\0' 'a' > $dir/data16
     local pgid=$(get_pg $poolname $obj)
 
     local round i
@@ -179,6 +182,11 @@ function _scrub_during_held_read() {
         # three stripe units, so that the op's write_full changes every shard
         head -c 12288 /dev/zero | tr '\0' 'a' > $dir/data
         rados -p $poolname put $obj $dir/data || return 1
+        if [ $behind = true ] ; then
+            # a partial write of shard 0: shard 1, the last to map, keeps
+            # the older version
+            rados -p $poolname put $obj $dir/data16 --offset 0 || return 1
+        fi
         local last_update=$(ceph pg $pgid query | jq -r '.info.last_update')
         local last_scrub=$(get_last_scrub_stamp $pgid)
         local maps=$(grep -c 'state -->> .*WaitReplicas' $dir/osd.$primary.log)
@@ -226,6 +234,10 @@ function TEST_scrub_during_ec_call_read() {
     _scrub_during_held_read $1 true call
 }
 
+function TEST_scrub_during_ec_call_read_shard_behind() {
+    _scrub_during_held_read $1 true call true
+}
+
 function TEST_scrub_during_ec_cmpext_write() {
     _scrub_during_held_read $1 true cmpext
 }
@@ -242,8 +254,12 @@ function TEST_scrub_during_write_load() {
 
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
+    # file-backed BlueStore does not give space back, and under this load
+    # each block file grows by over 1 GB a minute; 4 GiB leaves room for
+    # the RocksDB WAL (max_total_wal_size 1 GiB)
     for id in 0 1 2 ; do
-        run_osd $dir $id --debug-osd=5 --debug-ms=0 || return 1
+        run_osd $dir $id --debug-osd=5 --debug-ms=0 \
+            --bluestore_block_size=4294967296 || return 1
     done
     ceph osd set noscrub || return 1
     ceph osd set nodeep-scrub || return 1
@@ -269,10 +285,11 @@ function TEST_scrub_during_write_load() {
         pids+=" $!"
     done
 
-    local pool i
+    # not i: wait_for_scrub sets the caller's i
+    local pool n
     for pool in rep ecl eco ; do
         local pgid=$(get_pg $pool call)
-        for ((i=0; i < $scrubs; i++)); do
+        for ((n=0; n < $scrubs; n++)); do
             pg_scrub $pgid || return 1
             ! _pg_inconsistent $pgid || return 1
         done
