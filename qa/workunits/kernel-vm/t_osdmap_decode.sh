@@ -284,8 +284,9 @@ for p in $rep $ec $opt ${zone_on:+$zone}; do
 done
 [ -z "$zone_on" ] || specs="$specs rbd/$zone"
 
-# a pool that has migrated: its stub and the pool that took its name
-ceph osd pool migrate $migd --pg_num 8 > /dev/null
+# a pool that has migrated: its stub and the pool that took its name (newer
+# monitors want a migration to the layout the pool has confirmed)
+ceph osd pool migrate $migd --pg_num 8 --yes-i-really-mean-it > /dev/null
 wait_for 900 mig_done $migd || kvt_fail "the migration of $migd did not finish"
 kvt_wait_clean 600
 

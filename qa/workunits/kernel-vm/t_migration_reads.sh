@@ -108,7 +108,11 @@ gid=$(grep -ao 'MV-CLIENT [0-9]*' "$KVT_OUT/$vm/console" | head -1 | cut -d' ' -
 mig snap "$ops" "$gid" "$prefix"
 
 margs=(--pg_num $tpgs)
-case $kind in ec*) margs+=(--pool_type replicated) ;; esac
+case $kind in
+    ec*) margs+=(--pool_type replicated) ;;
+    # newer monitors want a migration to the layout the pool has confirmed
+    rep) margs+=(--yes-i-really-mean-it) ;;
+esac
 echo "migrating: ceph osd pool migrate $pool ${margs[*]}"
 ceph osd pool migrate $pool "${margs[@]}"
 eval "$(mig state $pool)"
