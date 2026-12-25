@@ -62,8 +62,11 @@ def osd_dump(epoch=None):
 
 
 def seeds(pgs):
-    """The seeds of a pool's migrating_pgs as dumped ("5.f,5.e")."""
-    return {int(s, 16) for s in re.findall(r"\d+\.([0-9a-f]+)", pgs or "")}
+    """The seeds of a pool's migrating_pgs as dumped: "5.f,5.e", or a list
+    of pgids, as the release has it."""
+    if not isinstance(pgs, str):
+        pgs = " ".join(str(p) for p in pgs or [])
+    return {int(s, 16) for s in re.findall(r"\d+\.([0-9a-f]+)", pgs)}
 
 
 def migration(dump, name):

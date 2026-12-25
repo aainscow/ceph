@@ -498,7 +498,7 @@ hold_migrate() {
         rt_vm_end $vm
         return 0
     fi
-    e=$(rt_until "'.' in pool($id)['migrating_pgs']" "$e0") || e=$e0
+    e=$(rt_until "'.' in str(pool($id)['migrating_pgs'])" "$e0") || e=$e0
     echo "ec-migrate: pool $id started migrating at e$e"
     if [ -n "$ta" ]; then
         rt_watched $vm "$e"

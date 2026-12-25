@@ -87,7 +87,7 @@ has_pg_temp() { [ "$(osdq 'any(e["pgid"] == a[0] for e in d["pg_temp"])' "$1")" 
 mig_done() { [ "$(osdq 'any("migration_src" in p for p in d["pools"] if p["pool_name"] == a[0])' "$1")" = False ]; }
 mig_held() {
     [ "$(osdq '
-any(p.get("migration_target") == t["pool"] and p["migrating_pgs"] not in ("", "[]", "{}")
+any(p.get("migration_target") == t["pool"] and p["migrating_pgs"] not in ("", "[]", "{}", [])
     for t in d["pools"] if t["pool_name"] == a[0] for p in d["pools"])' "$1")" = True ]
 }
 pgs_are() {     # pgs_are <pool> <n>: pg_num and pgp_num are n
