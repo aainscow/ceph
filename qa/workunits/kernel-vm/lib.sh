@@ -357,13 +357,15 @@ kvt_vm_run() {
 # in a history keeps out the short reads a test wants to see.
 kvt_keep_op_history() {
     local osd
-    ceph tell 'osd.*' injectargs --osd_op_history_size=0 > /dev/null
+    ceph tell 'osd.*' injectargs --osd_op_history_size=0 > /dev/null 2>&1 ||
+        kvt_die "cannot empty the OSDs' op histories"
     for osd in $(ceph osd ls); do
         # a dump trims the history to its size
         ceph tell "osd.$osd" dump_historic_ops > /dev/null 2>&1 || true
     done
     ceph tell 'osd.*' injectargs --osd_op_history_size=20000 \
-        --osd_op_history_duration=3600 > /dev/null
+        --osd_op_history_duration=3600 > /dev/null 2>&1 ||
+        kvt_die "cannot set the size of the OSDs' op histories"
 }
 
 kvt_up_osds() {
