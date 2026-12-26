@@ -5,10 +5,10 @@
 # image header's watchers), MW-LINGER uptime=<t> <osd> <pg> <object>
 # <register_gen> <state> whenever one of the image's linger requests changes
 # (debugfs osdc; the PG is the one the watch is sent to), MW-REQ uptime=<t>
-# <tid> <osd> <pg> <epoch> <attempts> <age ms> <ops> for a request for the
-# image's header that has been sent more than once (one that a migration
-# moves), and MW-MAP with the pool_migration lines of the kernel's map when
-# they change.
+# <tid> <osd> <pool.hash> <epoch> <attempts> <age ms> <ops> for a request
+# for the image's header that has been sent more than once or is 250 ms old
+# (one that a migration moves, or that waits at its source), and MW-MAP
+# with the pool_migration lines of the kernel's map when they change.
 # Writes a BLK block at offset 8 KiB of each of OBJS objects, prints
 # MW-READY, then until the host sends "stop" (or MAXT seconds pass) goes
 # round: checks every block whole and its 4 KiB at offset 4 KiB, writes
@@ -45,7 +45,7 @@ echo "MW-CLIENT $(sed 's/^client//' /sys/bus/rbd/devices/$KC_RBD_ID/client_id)"
             linger=$l
         fi
         r=$(awk -F'\t' '/^REQUESTS/ { r = 1; next } /^LINGER REQUESTS/ { r = 0 }
-                r && $8 ~ /^rbd_header/ && $(NF-2) >= 2 {
+                r && $8 ~ /^rbd_header/ && ($(NF-2) >= 2 || $(NF-1) >= 250) {
                     print $1, $2, $3, $7, $(NF-2), $(NF-1), $NF }' \
                 /sys/kernel/debug/ceph/*/osdc 2>/dev/null)
         if [ -n "$r" ] && [ "$r" != "$req" ]; then
