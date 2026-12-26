@@ -73,9 +73,8 @@ pgs_to() {
 
 kvt_rbd_pool
 kvt_rep_pool $base
-ceph osd pool create $cache 16 16 replicated > /dev/null
+ceph osd pool create $cache 16 16 replicated --autoscale-mode=off > /dev/null
 ceph osd pool application enable $cache rbd > /dev/null
-for p in $base $cache; do ceph osd pool set $p pg_autoscale_mode off > /dev/null; done
 prefix=$(kvt_image rbd kvt-tfr 1G $base)
 ceph osd tier add $base $cache > /dev/null
 ceph osd tier cache-mode $cache proxy > /dev/null

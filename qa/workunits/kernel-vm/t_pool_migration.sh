@@ -69,7 +69,7 @@ if [ "$kind" = ec ]; then
     wait_resize=0
     read -r -a margs <<< "${KVT_MIG_ARGS:---pg_num 8 --pool_type erasure --erasure_code_profile kvt-$src --enable-ec-optimizations}"
 else
-    ceph osd pool create $src 32 32 replicated > /dev/null
+    ceph osd pool create $src 32 32 replicated --autoscale-mode=off > /dev/null
     rbd pool init $src
     kvt_image $src kvt-mig 2G > /dev/null
     spec=$src/kvt-mig

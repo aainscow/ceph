@@ -250,7 +250,7 @@ kvt_rbd_pool
 kvt_rep_pool $rep 3
 ceph osd erasure-code-profile set "kvt-$ec" k=2 m=1 stripe_unit=4096 \
     crush-failure-domain=osd > /dev/null
-ceph osd pool create $ec 8 8 erasure "kvt-$ec" > /dev/null
+ceph osd pool create $ec 8 8 erasure "kvt-$ec" --autoscale-mode=off > /dev/null
 ceph osd pool set $ec allow_ec_overwrites true > /dev/null
 ceph osd pool application enable $ec rbd > /dev/null
 kvt_ec_pool $opt 2 1

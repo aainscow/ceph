@@ -98,8 +98,7 @@ pgs_to() {
     kvt_wait_clean 600
 }
 
-ceph osd pool create $pool 8 8 replicated > /dev/null
-ceph osd pool set $pool pg_autoscale_mode off > /dev/null
+ceph osd pool create $pool 8 8 replicated --autoscale-mode=off > /dev/null
 rbd pool init $pool
 # an image whose header is in a new PG once the 8 PGs are 16
 for try in 1 2 3 4 5 6 7 8 9 10 11 12; do

@@ -75,8 +75,7 @@ cleanup
 
 kvt_rbd_pool
 mig_prepare
-ceph osd pool create $pool 16 16 replicated > /dev/null
-ceph osd pool set $pool pg_autoscale_mode off > /dev/null
+ceph osd pool create $pool 16 16 replicated --autoscale-mode=off > /dev/null
 ceph osd pool application enable $pool rbd > /dev/null
 prefix=$(kvt_image rbd $pool 256M $pool)
 ceph config set mon mon_pool_migration_max_pg_ratio 0.25

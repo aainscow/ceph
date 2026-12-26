@@ -106,8 +106,7 @@ cleanup
 
 kvt_rbd_pool
 mig_prepare
-ceph osd pool create $pool $pgs $pgs replicated > /dev/null
-ceph osd pool set $pool pg_autoscale_mode off > /dev/null
+ceph osd pool create $pool $pgs $pgs replicated --autoscale-mode=off > /dev/null
 ceph osd pool application enable $pool rbd > /dev/null
 prefix=$(kvt_image rbd $pool 512M $pool)
 if [ "$fill" -gt 0 ]; then

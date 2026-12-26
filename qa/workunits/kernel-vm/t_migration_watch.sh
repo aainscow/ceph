@@ -106,10 +106,9 @@ mig_prepare
 if [ $kind = data-ec ]; then
     kvt_ec_pool $pool 2 1 4096 rbd 8
 else
-    ceph osd pool create $pool 8 8 replicated > /dev/null
+    ceph osd pool create $pool 8 8 replicated --autoscale-mode=off > /dev/null
     ceph osd pool application enable $pool rbd > /dev/null
 fi
-ceph osd pool set $pool pg_autoscale_mode off > /dev/null
 case $kind in
     meta*) rbd pool init $pool ;;
     *) ceph osd erasure-code-profile set kvt-$pool-t k=$tk m=$tm \

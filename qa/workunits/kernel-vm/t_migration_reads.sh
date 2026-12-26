@@ -84,10 +84,9 @@ kvt_rbd_pool
 mig_prepare
 case $kind in
     ec*) kvt_ec_pool $pool "$k" "$m" 4096 rbd $pgs ;;
-    *) ceph osd pool create $pool $pgs $pgs replicated > /dev/null
+    *) ceph osd pool create $pool $pgs $pgs replicated --autoscale-mode=off > /dev/null
        ceph osd pool application enable $pool rbd > /dev/null ;;
 esac
-ceph osd pool set $pool pg_autoscale_mode off > /dev/null
 prefix=$(kvt_image rbd $pool 256M $pool)
 echo "filling $pool with $fill objects of 4 KiB"
 rados -p $pool bench 3600 write -b 4096 -O 4096 -t 32 --max-objects "$fill" \
