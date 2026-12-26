@@ -1075,6 +1075,32 @@ class Chaos:
         self.fatal(f"NOT_HEALTHY after {timeout}s{st} pgs={bad}")
         return False
 
+    def deep_scrub_all(self):
+        stamps = {p["pgid"]: p.get("last_deep_scrub_stamp") for p in self.cluster.all_pgs()}
+        for pgid in stamps:
+            ceph(f"pg deep-scrub {pgid}", quiet=True)
+        deadline = time.time() + self.args.clean_timeout
+        reask = time.time() + 300
+        late = list(stamps)
+        while time.time() < deadline:
+            pgs = self.cluster.all_pgs()
+            late = [p["pgid"] for p in pgs
+                    if p.get("last_deep_scrub_stamp") == stamps.get(p["pgid"])]
+            if pgs and not late:
+                return True
+            if not self.check():
+                return False
+            if time.time() >= reask:
+                # an OSD can drop an operator scrub request (tracker 81622)
+                self.finding(f"quiesce: deep scrub not done after 300s, asking again: {late[:10]}")
+                for pgid in late:
+                    ceph(f"pg deep-scrub {pgid}", quiet=True)
+                reask = time.time() + 300
+            time.sleep(10)
+        self.fatal(f"DEEP_SCRUB_TIMEOUT after {self.args.clean_timeout}s "
+                   f"pgs={late[:10]}")
+        return False
+
     def quiesce(self):
         log("=== quiesce ===")
         self.record("quiesce")
@@ -1093,23 +1119,7 @@ class Chaos:
             return False
         ceph("osd unset noscrub", quiet=True)
         ceph("osd unset nodeep-scrub", quiet=True)
-        stamps = {p["pgid"]: p.get("last_deep_scrub_stamp") for p in self.cluster.all_pgs()}
-        for pgid in stamps:
-            ceph(f"pg deep-scrub {pgid}", quiet=True)
-        deadline = time.time() + self.args.clean_timeout
-        late = list(stamps)
-        while time.time() < deadline:
-            pgs = self.cluster.all_pgs()
-            late = [p["pgid"] for p in pgs
-                    if p.get("last_deep_scrub_stamp") == stamps.get(p["pgid"])]
-            if pgs and not late:
-                break
-            if not self.check():
-                return False
-            time.sleep(10)
-        else:
-            self.fatal(f"DEEP_SCRUB_TIMEOUT after {self.args.clean_timeout}s "
-                       f"pgs={late[:10]}")
+        if not self.deep_scrub_all():
             return False
         incons = (ceph_json("pg ls inconsistent", quiet=True) or {}).get("pg_stats", [])
         if incons:
