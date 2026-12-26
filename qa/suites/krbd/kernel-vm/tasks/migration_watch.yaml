@@ -21,6 +21,7 @@ tasks:
       - kernel-vm/t_migration_watch.sh meta
       - kernel-vm/t_migration_watch.sh meta-ec
       - kernel-vm/t_migration_watch.sh meta-churn
+      - kernel-vm/t_migration_watch.sh meta-resend
       - kernel-vm/t_migration_watch.sh data-ec
       - kernel-vm/t_migration_watch.sh data-rep
       - kernel-vm/t_migration_watch.sh data-split

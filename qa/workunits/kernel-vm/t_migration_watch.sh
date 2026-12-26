@@ -37,6 +37,13 @@
 #              one that waits at the source.  An OSD run with
 #              osd_debug_op_order, as vstart and teuthology run them,
 #              aborts on that ("out of order op").
+#   meta-resend
+#              as meta-churn, from 32 PGs to 16.  Ceph then forces a
+#              resend (the pools' last_force_op_resend) in most epochs of
+#              the migration, not only its first and last: the kernel
+#              sends its requests and its watch again each time, so a run
+#              has the window of meta-churn many times over.  The watch
+#              must have been registered again at least 5 times.
 #   data-ec    the header stays in pool rbd; the data pool migrates from
 #              optimized EC 2+1 to optimized EC 4+2
 #   data-rep   the data pool migrates from replicated to optimized EC 2+1
@@ -63,10 +70,11 @@ ops=$KVT_OUT/$vm.ops
 fill=${KVT_MIG_FILL:-8000}
 opts=osd_request_timeout=${KVT_MIG_REQ_TIMEOUT:-300}
 margs=(--pg_num 16)
-churn=0 pause=0.5
+churn=0 pause=0.5 pgs=8
 case $kind in
     meta) spec=$pool/$pool ;;
     meta-churn) spec=$pool/$pool churn=1 pause=0.05 ;;
+    meta-resend) spec=$pool/$pool churn=1 pause=0.05 pgs=32 ;;
     meta-ec) spec=$pool/$pool opts=$opts,read_from_replica=balance ;;
     data-ec) spec=rbd/$pool opts=$opts,read_from_replica=balance tk=4 tm=2
              margs+=(--pool_type erasure --erasure_code_profile kvt-$pool-t --enable_ec_optimizations) ;;
@@ -74,7 +82,7 @@ case $kind in
               margs+=(--pool_type erasure --erasure_code_profile kvt-$pool-t --enable_ec_optimizations) ;;
     data-split) spec=rbd/$pool opts=$opts,read_from_replica=balance tk=2 tm=1
                 margs+=(--pool_type erasure --erasure_code_profile kvt-$pool-t --yes-i-really-mean-it) ;;
-    *) kvt_die "usage: $0 meta|meta-ec|meta-churn|data-ec|data-rep|data-split" ;;
+    *) kvt_die "usage: $0 meta|meta-ec|meta-churn|meta-resend|data-ec|data-rep|data-split" ;;
 esac
 hpool=${spec%%/*}
 
@@ -106,7 +114,7 @@ mig_prepare
 if [ $kind = data-ec ]; then
     kvt_ec_pool $pool 2 1 4096 rbd 8
 else
-    ceph osd pool create $pool 8 8 replicated --autoscale-mode=off > /dev/null
+    ceph osd pool create $pool $pgs $pgs replicated --autoscale-mode=off > /dev/null
     ceph osd pool application enable $pool rbd > /dev/null
 fi
 case $kind in
@@ -116,7 +124,7 @@ case $kind in
 esac
 [ $kind != meta-ec ] || kvt_ec_pool $dpool 2 1 4096
 case $kind in
-    meta|meta-churn) rbd create --size 2048M --image-feature layering,exclusive-lock $spec ;;
+    meta|meta-churn|meta-resend) rbd create --size 2048M --image-feature layering,exclusive-lock $spec ;;
     meta-ec) rbd create --size 2048M --image-feature layering,exclusive-lock --data-pool $dpool $spec ;;
     *) rbd create --size 2048M --image-feature layering,exclusive-lock --data-pool $pool $spec ;;
 esac
@@ -127,7 +135,7 @@ echo "filling $pool with $fill objects of 4 KiB"
 rados -p $pool bench 3600 write -b 4096 -O 4096 -t 32 --max-objects "$fill" \
     --no-cleanup --run-name kvt-fill > /dev/null
 kvt_keep_op_history
-# every PG of the pool migrates at once (the target has more)
+# every PG of the pool migrates at once (unless it has more than the target)
 ceph config set mon mon_pool_migration_max_pg_ratio 1
 ceph osd set norecover > /dev/null
 kvt_wait_clean
@@ -220,6 +228,8 @@ case $kind in
     meta*) [ "${gen:-0}" -gt "${gen0:-0}" ] ||
                kvt_fail "the kernel did not register its watch again ($gen0 -> $gen)" ;;
 esac
+[ $kind != meta-resend ] || [ $(( ${gen:-0} - ${gen0:-0} )) -ge 5 ] ||
+    kvt_fail "the watch was registered again only $(( ${gen:-0} - ${gen0:-0} )) times: this migration forced few resends"
 
 if [ $kind = data-split ]; then
     mig snap "$ops" "$gid" "$prefix"
