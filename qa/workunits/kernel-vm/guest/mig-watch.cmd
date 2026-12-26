@@ -4,8 +4,11 @@
 # (the kernel learns a new size from the notify that a resize sends to the
 # image header's watchers), MW-LINGER uptime=<t> <osd> <pg> <object>
 # <register_gen> <state> whenever one of the image's linger requests changes
-# (debugfs osdc; the PG is the one the watch is sent to), and MW-MAP
-# with the pool_migration lines of the kernel's map when they change.
+# (debugfs osdc; the PG is the one the watch is sent to), MW-REQ uptime=<t>
+# <tid> <osd> <pg> <epoch> <attempts> <age ms> <ops> for a request for the
+# image's header that has been sent more than once (one that a migration
+# moves), and MW-MAP with the pool_migration lines of the kernel's map when
+# they change.
 # Writes a BLK block at offset 8 KiB of each of OBJS objects, prints
 # MW-READY, then until the host sends "stop" (or MAXT seconds pass) goes
 # round: checks every block whole and its 4 KiB at offset 4 KiB, writes
@@ -27,7 +30,7 @@ dev=$KC_RBD_DEV
 echo "MW-CLIENT $(sed 's/^client//' /sys/bus/rbd/devices/$KC_RBD_ID/client_id)"
 
 (
-    size= linger= map=
+    size= linger= map= req=
     while :; do
         s=$(cat /sys/block/${dev#/dev/}/size 2>/dev/null) || break
         if [ "$s" != "$size" ]; then
@@ -41,6 +44,14 @@ echo "MW-CLIENT $(sed 's/^client//' /sys/bus/rbd/devices/$KC_RBD_ID/client_id)"
             echo "$l" | sed "s/^/MW-LINGER uptime=$(mw_up) /"
             linger=$l
         fi
+        r=$(awk -F'\t' '/^REQUESTS/ { r = 1; next } /^LINGER REQUESTS/ { r = 0 }
+                r && $8 ~ /^rbd_header/ && $(NF-2) >= 2 {
+                    print $1, $2, $3, $7, $(NF-2), $(NF-1), $NF }' \
+                /sys/kernel/debug/ceph/*/osdc 2>/dev/null)
+        if [ -n "$r" ] && [ "$r" != "$req" ]; then
+            echo "$r" | sed "s/^/MW-REQ uptime=$(mw_up) /"
+        fi
+        req=$r
         m=$(grep -h '^pool_migration' /sys/kernel/debug/ceph/*/osdmap 2>/dev/null | tr '\n' ';')
         if [ "$m" != "$map" ]; then
             echo "MW-MAP uptime=$(mw_up) $m"

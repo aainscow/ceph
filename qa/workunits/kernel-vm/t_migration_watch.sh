@@ -202,6 +202,8 @@ writer=
 kvt_vm_send $vm stop || true
 kvt_vm_wait $vm || kvt_fail "the guest's data checks"
 grep -aE 'MW-CYCLE [0-9]+ FAIL|MW (check|write|churn) |MW-CHURN' "$console" | head -10
+# header requests the kernel sent again, as seen every half second
+grep -a 'MW-REQ' "$console" | tail -6
 
 read -r osd pg gen state <<< "$(linger)"
 echo "the kernel's watch on $header at the end: $osd, PG $pg, register_gen $gen, $state"
