@@ -27,6 +27,16 @@
 #              pool, on that PG's primary).
 #   meta-ec    the same with the image's data in an optimized EC pool that
 #              does not migrate, mapped with read_from_replica=balance
+#   meta-churn as meta, with the lock changing hands many times a second
+#              (the guest also writes one block over and over, the writer
+#              pauses 50 ms between its rounds), so that the kernel has a
+#              lock or unlock call, a write to the header, under way when
+#              the migration ends.  The source's PGs are inactive from the
+#              epoch that ends it to the next: a later write to the header
+#              (the watch, registered with the target) must not overtake
+#              one that waits at the source.  An OSD run with
+#              osd_debug_op_order, as vstart and teuthology run them,
+#              aborts on that ("out of order op").
 #   data-ec    the header stays in pool rbd; the data pool migrates from
 #              optimized EC 2+1 to optimized EC 4+2
 #   data-rep   the data pool migrates from replicated to optimized EC 2+1
@@ -53,8 +63,10 @@ ops=$KVT_OUT/$vm.ops
 fill=${KVT_MIG_FILL:-8000}
 opts=osd_request_timeout=${KVT_MIG_REQ_TIMEOUT:-300}
 margs=(--pg_num 16)
+churn=0 pause=0.5
 case $kind in
     meta) spec=$pool/$pool ;;
+    meta-churn) spec=$pool/$pool churn=1 pause=0.05 ;;
     meta-ec) spec=$pool/$pool opts=$opts,read_from_replica=balance ;;
     data-ec) spec=rbd/$pool opts=$opts,read_from_replica=balance tk=4 tm=2
              margs+=(--pool_type erasure --erasure_code_profile kvt-$pool-t --enable_ec_optimizations) ;;
@@ -62,7 +74,7 @@ case $kind in
               margs+=(--pool_type erasure --erasure_code_profile kvt-$pool-t --enable_ec_optimizations) ;;
     data-split) spec=rbd/$pool opts=$opts,read_from_replica=balance tk=2 tm=1
                 margs+=(--pool_type erasure --erasure_code_profile kvt-$pool-t --yes-i-really-mean-it) ;;
-    *) kvt_die "usage: $0 meta|meta-ec|data-ec|data-rep|data-split" ;;
+    *) kvt_die "usage: $0 meta|meta-ec|meta-churn|data-ec|data-rep|data-split" ;;
 esac
 hpool=${spec%%/*}
 
@@ -105,7 +117,7 @@ case $kind in
 esac
 [ $kind != meta-ec ] || kvt_ec_pool $dpool 2 1 4096
 case $kind in
-    meta) rbd create --size 2048M --image-feature layering,exclusive-lock $spec ;;
+    meta|meta-churn) rbd create --size 2048M --image-feature layering,exclusive-lock $spec ;;
     meta-ec) rbd create --size 2048M --image-feature layering,exclusive-lock --data-pool $dpool $spec ;;
     *) rbd create --size 2048M --image-feature layering,exclusive-lock --data-pool $pool $spec ;;
 esac
@@ -125,11 +137,12 @@ src=$mig_id
 eval "$(mig state $hpool)"
 hpool_id=$mig_id
 
-kvt_vm_start $vm mig-watch.cmd SPEC=$spec OPTS="$opts" OBJS=32 MAXT=$(( KVT_TIMEOUT - 300 ))
+kvt_vm_start $vm mig-watch.cmd SPEC=$spec OPTS="$opts" OBJS=32 CHURN=$churn \
+    MAXT=$(( KVT_TIMEOUT - 300 ))
 kvt_vm_wait_mark $vm 'MW-READY' 900 || { kvt_vm_kill $vm; kvt_vm_wait $vm || true; exit 1; }
 gid=$(grep -ao 'MW-CLIENT [0-9]*' "$console" | head -1 | cut -d' ' -f2)
 [ -n "$gid" ] || kvt_die "the guest did not say which client it is"
-python3 "$KVT_HOME/kvt_mig.py" writer $hpool $pool 64 32 "$stop" > "$KVT_OUT/$vm.writer" 2>&1 &
+python3 "$KVT_HOME/kvt_mig.py" writer $hpool $pool 64 32 "$stop" $pause > "$KVT_OUT/$vm.writer" 2>&1 &
 writer=$!
 sleep 5
 check before
@@ -188,7 +201,7 @@ fi
 writer=
 kvt_vm_send $vm stop || true
 kvt_vm_wait $vm || kvt_fail "the guest's data checks"
-grep -aE 'MW-CYCLE [0-9]+ FAIL|MW (check|write) ' "$console" | head -10
+grep -aE 'MW-CYCLE [0-9]+ FAIL|MW (check|write|churn) |MW-CHURN' "$console" | head -10
 
 read -r osd pg gen state <<< "$(linger)"
 echo "the kernel's watch on $header at the end: $osd, PG $pg, register_gen $gen, $state"

@@ -11,7 +11,9 @@
 # round: checks every block whole and its 4 KiB at offset 4 KiB, writes
 # every other block anew, checks all again: MW-CYCLE <n> OK|FAIL.  A librbd
 # client of the host writes other objects of the same image meanwhile, so
-# that the exclusive lock moves back and forth through notifies.
+# that the exclusive lock moves back and forth through notifies.  With
+# CHURN=1 another loop writes one 4 KiB block of object 48 over and over
+# (MW-CHURN <n> writes at the end), which asks for the lock back at once.
 # Prints MW OK|FAIL.
 OBJS=${OBJS:-32}
 BLK=${BLK:-65536}
@@ -86,6 +88,21 @@ echo "MW-READY uptime=$(mw_up)"
     done
 ) &
 mwloop=$!
+mwchurn=
+if [ "${CHURN:-0}" = 1 ]; then
+    (
+        n=0
+        while [ ! -f /tmp/mw.stop ]; do
+            dd if=/dev/zero of="$dev" bs=4096 count=1 seek=$(( 48 * 4194304 )) \
+                oflag=direct,seek_bytes 2>/dev/null ||
+                { echo "MW churn write failed"; touch /tmp/mw.fail; break; }
+            n=$((n + 1))
+            sleep 0.02
+        done
+        echo "MW-CHURN $n writes"
+    ) &
+    mwchurn=$!
+fi
 end=$(( $(mw_now) + MAXT ))
 while [ "$(mw_now)" -lt $end ]; do
     line=$(kc_wait_host 10) || continue
@@ -93,6 +110,7 @@ while [ "$(mw_now)" -lt $end ]; do
 done
 touch /tmp/mw.stop
 wait $mwloop
+[ -z "$mwchurn" ] || wait $mwchurn
 kill $mwmon 2>/dev/null
 [ -f /tmp/mw.fail ] && mwfail=1
 i=0

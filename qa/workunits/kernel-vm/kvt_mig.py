@@ -28,7 +28,7 @@ kvt_mig.py full <console> <target id> <object prefix> <objects> <grace>
 kvt_mig.py notify <pool> <object> [timeout ms]
     An rbd header update notify to the object's watchers: prints
     "NOTIFY rc=<r> acks=<gids> timeouts=<gids>".
-kvt_mig.py writer <pool> <image> <first object> <objects> <stop file>
+kvt_mig.py writer <pool> <image> <first object> <objects> <stop file> [pause]
     librbd writes and checks 64 KiB at offset 8 KiB of those objects, round
     after round until the stop file exists; exit 1 on any failure.
 """
@@ -437,7 +437,7 @@ def cmd_notify(pool, obj, timeout):
     cluster.shutdown()
 
 
-def cmd_writer(pool, image, first, n, stop):
+def cmd_writer(pool, image, first, n, stop, pause=0.5):
     import rbd
     blk, off, objsize = 65536, 8192, 4 << 20
     cluster = connect()
@@ -457,7 +457,7 @@ def cmd_writer(pool, image, first, n, stop):
         except Exception as e:
             errors += 1
             print("WRITER error %s" % e, flush=True)
-        time.sleep(0.5)
+        time.sleep(pause)
     img.close()
     ioctx.close()
     cluster.shutdown()
@@ -482,7 +482,8 @@ def main(argv):
     elif cmd == "notify":
         cmd_notify(args[0], args[1], int(args[2]) if len(args) > 2 else 10000)
     elif cmd == "writer":
-        return cmd_writer(args[0], args[1], int(args[2]), int(args[3]), args[4])
+        return cmd_writer(args[0], args[1], int(args[2]), int(args[3]), args[4],
+                          float(args[5]) if len(args) > 5 else 0.5)
     else:
         sys.exit("kvt_mig.py: unknown command " + cmd)
     return 0
