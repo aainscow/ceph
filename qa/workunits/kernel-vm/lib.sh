@@ -190,6 +190,7 @@ kvt_setup() {
     kvt_kernel_build
     kvt_initrd_base
     kvt_cluster_env
+    [ -n "${KVT_NO_CLUSTER:-}" ] || KVT_OSDS_UP=$(kvt_up_osds)
     KVT_QEMU=$(kvt_qemu)
     # as the qemu task does: a node's /dev/kvm can lack its udev permissions
     if [ -e /dev/kvm ] && [ ! -w /dev/kvm ]; then
@@ -371,6 +372,12 @@ kvt_keep_op_history() {
 kvt_up_osds() {
     ceph osd stat -f json |
         python3 -c 'import json, sys; print(json.load(sys.stdin)["num_up_osds"])'
+}
+
+kvt_down_osds() {
+    ceph osd dump -f json | python3 -c '
+import json, sys
+print(" ".join("osd.%d" % o["osd"] for o in json.load(sys.stdin)["osds"] if not o["up"]))'
 }
 
 # kvt_ec_pool <pool> <k> <m> [stripe_unit] [application] [pg_num]: an EC
@@ -597,7 +604,18 @@ kvt_fail() {
     KVT_FAILED=1
 }
 
+# An OSD that was up when the test began and is down at its end died during
+# it: the guest can be content while an OSD aborted on what its kernel sent.
 kvt_end() {
+    local i
+    if [ -n "${KVT_OSDS_UP:-}" ]; then
+        for i in $(seq 30); do
+            [ "$(kvt_up_osds)" -ge "$KVT_OSDS_UP" ] && break
+            sleep 2
+        done
+        [ "$(kvt_up_osds)" -ge "$KVT_OSDS_UP" ] ||
+            kvt_fail "down at the end, of $KVT_OSDS_UP OSDs up at the start: $(kvt_down_osds)"
+    fi
     if [ "$KVT_FAILED" = 0 ]; then
         echo "OK: $(basename "$0")"
     else
