@@ -49,6 +49,44 @@ function wait_for_leader() {
     return 1
 }
 
+# DNM: each monitor's osdmap epoch and .migrate-1's applications
+function diag_apps() {
+    local tag=$1 m addr
+    for m in A B C ; do
+        eval addr=\$CEPH_MON_$m
+        echo "DIAG3 $tag mon.$m $(CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$addr }" timeout 30 ceph osd dump --format=json 2>/dev/null | jq -c '[.epoch, (.pools[] | select(.pool_name == ".migrate-1") | .application_metadata | keys)]')"
+    done
+}
+
+# DNM: where each monitor's log stands before a try
+declare -A DIAG_LOG_OFFSET
+function diag_mark_logs() {
+    local dir=$1 m
+    for m in a b c ; do
+        DIAG_LOG_OFFSET[$m]=$(stat -c %s $dir/mon.$m.log)
+    done
+}
+
+# DNM: .migrate-1's applications in the last 16 osdmaps, the monitors' audit
+# lines for the try's application, and the monitors' logs since the try began,
+# which teuthology collects from $TESTDIR/archive
+function diag_epochs_and_logs() {
+    local dir=$1 attempt=$2 m e last
+    last=$(ceph osd dump --format=json 2>/dev/null | jq .epoch)
+    for e in $(seq $((last - 15)) $last) ; do
+        echo "DIAG3 epoch $e $(ceph osd dump $e --format=json 2>/dev/null | jq -c '[.pools[] | select(.pool_name == ".migrate-1") | [.pool, .last_change, (.application_metadata | keys)]]')"
+    done
+    for m in a b c ; do
+        CEPH_ARGS='' ceph --admin-daemon $(get_asok_path mon.$m) log flush > /dev/null
+        tail -c +$((${DIAG_LOG_OFFSET[$m]} + 1)) $dir/mon.$m.log | \
+            grep -a "log_channel(audit).*pending$attempt" | head -20 | sed "s/^/DIAG3 mon.$m audit: /"
+        if [ -n "$TESTDIR" ] && [ -d "$TESTDIR/archive" ] ; then
+            mkdir -p $TESTDIR/archive/lcdiag
+            tail -c +$((${DIAG_LOG_OFFSET[$m]} + 1)) $dir/mon.$m.log | gzip -1 > $TESTDIR/archive/lcdiag/try$attempt-mon.$m.log.gz
+        fi
+    done
+}
+
 # mon.a, the leader, takes a change to the source pool into its pending map,
 # cannot commit it because mon.b and mon.c are stopped, and loses the
 # leadership to mon.b.  mon.a holds the change back if it has a proposal in
@@ -61,6 +99,7 @@ function strand_pending_source_pool_on_mon_a() {
     local ok=0
 
     for attempt in $(seq 1 10) ; do
+        diag_mark_logs $dir
         kill -STOP $(cat $dir/mon.b.pid) $(cat $dir/mon.c.pid)
         CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
             timeout 30 ceph osd pool application enable .migrate-1 pending$attempt --yes-i-really-mean-it &
@@ -79,8 +118,18 @@ function strand_pending_source_pool_on_mon_a() {
         wait $cli
         wait_for_quorum 300 3 || return 1
         wait_for_leader a || return 1
-        CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
-            ceph osd pool application disable .migrate-1 pending$attempt --yes-i-really-mean-it || return 1
+        diag_apps "try $attempt before disable"
+        # DNM: the two sends CEPH_CLI_TEST_DUP_COMMAND makes, each with its reply
+        echo "DIAG3 CEPH_CLI_TEST_DUP_COMMAND=${CEPH_CLI_TEST_DUP_COMMAND-unset}"
+        local n
+        for n in 1 2 ; do
+            CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
+                env -u CEPH_CLI_TEST_DUP_COMMAND ceph osd pool application disable .migrate-1 pending$attempt --yes-i-really-mean-it 2>&1 | \
+                grep -v 'dangerous and experimental' | sed "s/^/DIAG3 try $attempt disable send $n: /"
+            test ${PIPESTATUS[0]} = 0 || return 1
+        done
+        diag_apps "try $attempt after disable"
+        diag_epochs_and_logs $dir $attempt
     done
     test $ok = 1 || return 1
     kill -STOP $(cat $dir/mon.a.pid)
