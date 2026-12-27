@@ -55,6 +55,7 @@
 #   -x        stop the cluster after the run (default: leave it for inspection)
 #   -y        do not ask before destroying the existing cluster
 # Extra arguments after -- are passed to chaos.py.
+# OSD in the environment sets the number of OSDs (default 8).
 set -e
 . "$(dirname "$0")/env.sh"
 B=$CEPH_BUILD
@@ -177,7 +178,7 @@ stop_cluster
 rm -f "$B"/out/{osd,mon,mgr}.*.log "$B"/out/cluster.mon.*.log
 say "creating cluster"
 T0=$(date +%s)
-OSD=8 $CHAOS_DIR/setup_cluster.sh > $R/setup.log 2>&1 || {
+OSD=${OSD:-8} $CHAOS_DIR/setup_cluster.sh > $R/setup.log 2>&1 || {
     say "setup failed, see $R/setup.log"; grep '^setup_cluster.sh: ' $R/setup.log; exit 1; }
 
 # --- 3. onto the snapshot
