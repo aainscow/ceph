@@ -107,7 +107,7 @@ class RadosIo : public Model {
   template <typename S>
   void clear_error(const InjectKey& key, S& request);
   void check_unfailed_write(const IoOp& op);
-  epoch_t get_same_interval_since(const std::string& pgid);
+  std::optional<epoch_t> get_same_interval_since(const std::string& pgid);
 };
 }  // namespace io_exerciser
 }  // namespace ceph

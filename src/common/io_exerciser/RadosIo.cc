@@ -683,8 +683,13 @@ ceph::messaging::osd::OSDMapReply RadosIo::get_osd_map() {
   return reply;
 }
 
-epoch_t RadosIo::get_same_interval_since(const std::string& pgid) {
+// nullopt when a split or merge has moved the object out of pgid
+std::optional<epoch_t> RadosIo::get_same_interval_since(
+    const std::string& pgid) {
   for (int attempt = 1; attempt <= 60; attempt++) {
+    if (get_osd_map().pgid != pgid) {
+      return std::nullopt;
+    }
     bufferlist outbl;
     auto formatter = std::make_unique<JSONFormatter>(false);
     ceph::messaging::osd::PGQueryRequest request{pgid};
@@ -777,12 +782,12 @@ void RadosIo::check_unfailed_write(const IoOp& op) {
   // In the interval it was injected in, the primary holding the inject
   // fails every write that sends the shard a sub-write
   if (e.shard_on_other_osd) {
-    epoch_t since = get_same_interval_since(e.pgid);
-    if (since <= e.epoch) {
+    auto since = get_same_interval_since(e.pgid);
+    if (since && *since <= e.epoch) {
       ceph_abort_msg(fmt::format(
           "{} succeeded with a write error injected on osd.{} at epoch {}, "
           "pg {} same_interval_since {}",
-          op.to_string(block_size), e.osd, e.epoch, e.pgid, since));
+          op.to_string(block_size), e.osd, e.epoch, e.pgid, *since));
     }
   }
   dout(0) << op.to_string(block_size)
