@@ -13,6 +13,10 @@ kvt_mig.py pulse <pool> <fraction> [pulses]
     recovery run in short pulses until a migrating PG has moved <fraction>
     of its objects and has more to move.  Leaves norecover set.  Exit 0
     when there, 3 if no PG is migrating any more, 1 if it never got there.
+kvt_mig.py held <name part> [seconds]
+    The client requests on objects whose name holds <name part> that an
+    OSD has kept waiting for <seconds> (default 5) or more, one line each.
+    Exit 0 if there is one, 1 if none.
 kvt_mig.py snap <file> <client gid> <object prefix>
     Add the client's ops on objects with that prefix that the OSDs' op
     histories hold now to <file>.  The histories are bounded, and a
@@ -176,6 +180,29 @@ DESC = re.compile(r"^osd_op\(client\.(\d+)\.\d+:(\d+) (\d+)\.([0-9a-f]+)"
 CLASSES = ("before", "waiting", "migrating", "migrated", "done", "target",
            "unknown")
 KINDS = ("direct", "split", "replica", "primary", "write")
+
+
+def cmd_held(part, age):
+    n = 0
+    for osd in ceph("osd", "ls").split():
+        try:
+            ops = json.loads(ceph("tell", "osd." + osd, "dump_ops_in_flight"))
+        except (subprocess.CalledProcessError, ValueError):
+            log("no ops in flight from osd.%s" % osd)
+            continue
+        for op in ops.get("ops", []):
+            # a request that the PG has put aside says why as its flag
+            # point ("waiting for degraded object"; "delayed" before that)
+            why = op.get("type_data", {}).get("flag_point", "")
+            m = DESC.match(op.get("description", ""))
+            if (m and part in m.group(5) and op.get("age", 0) >= age
+                    and (why == "delayed" or why.startswith("waiting for "))
+                    and why != "waiting for sub ops"):
+                print("osd.%s has kept client.%s's %s on %s (PG %s.%s) waiting for %.0fs: %s"
+                      % (osd, m.group(1), m.group(6), m.group(5).split(":")[-2],
+                         m.group(3), m.group(4), op["age"], why))
+                n += 1
+    return 0 if n else 1
 
 
 def object_of(hobj, prefix):
@@ -482,6 +509,8 @@ def main(argv):
     elif cmd == "pulse":
         return cmd_pulse(args[0], float(args[1]),
                          int(args[2]) if len(args) > 2 else 20)
+    elif cmd == "held":
+        return cmd_held(args[0], float(args[1]) if len(args) > 1 else 5)
     elif cmd == "snap":
         cmd_snap(args[0], int(args[1]), args[2])
     elif cmd == "ops":

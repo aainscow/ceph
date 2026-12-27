@@ -9,9 +9,10 @@
 # migrates; filler objects keep it migrating for a while, and recovery,
 # which moves the objects, is held with norecover twice: just after the
 # migration started (every PG of the pool is migrating, nothing has moved)
-# and when a PG has moved about half of its objects.  Before the
-# migration, in both holds, every 8 s while the rest of it runs (at most 5
-# times) and twice after it, the host:
+# and when a PG has moved about half of its objects.  A hold ends early
+# if it keeps the exclusive lock from moving (see resize in watch.sh).
+# Before the migration, in both holds, every 8 s while the rest of it runs
+# (at most 5 times) and twice after it, the host:
 #   - resizes the image (rbd resize): the guest's kernel must see the new
 #     size, which it learns from the notify to the header's watchers;
 #   - sends a header update notify to the header (kvt_mig.py notify): the
@@ -158,6 +159,16 @@ check before
 read -r _ pg0 gen0 _ <<< "$(linger)"
 echo "the kernel's watch on $header: PG $pg0, register_gen $gen0"
 
+if [ -n "${KVT_MIG_HELD:-}" ]; then
+    # to try the early end of a hold: an object of the image becomes the
+    # first of its PG, the one whose writes an OSD keeps waiting in a hold
+    pgid=$(ceph osd map $pool $prefix.0000000000000001 -f json |
+           python3 -c 'import json, sys; print(json.load(sys.stdin)["pgid"])')
+    rados -p $pool --pgid $pgid ls | sed "/^$prefix\./,\$d" | grep '^benchmark_data' |
+        while read -r o; do rados -p $pool rm "$o"; done
+    echo "KVT_MIG_HELD: the first object of PG $pgid is now $(rados -p $pool --pgid $pgid ls | head -1)"
+fi
+
 if [ $kind = data-split ]; then
     ceph config set mon osd_pool_default_flag_ec_optimizations true
     split_set=1
@@ -172,15 +183,19 @@ tgt=$mig_id
 echo "target pool $tgt, flags $mig_flags"
 kvt_vm_wait_mark $vm "MW-MAP .*pool_migration $src src -?[0-9]+ target $tgt .*migrating_pgs \[[0-9a-f]" 300 ||
     kvt_fail "the guest's kernel did not see the migration start"
-check "held, nothing moved"
+check "held, nothing moved" hold
 
-rc=0
-mig pulse $pool 0.5 || rc=$?
-case $rc in
-    0) check "held, half moved" ;;
-    3) echo "the migration was done within a pulse of recovery: no check half way" ;;
-    *) kvt_fail "the migration did not get half way" ;;
-esac
+if [ -n "$hold_ended" ]; then
+    echo "no check half way: the first hold had to end"
+else
+    rc=0
+    mig pulse $pool 0.5 || rc=$?
+    case $rc in
+        0) check "held, half moved" hold ;;
+        3) echo "the migration was done within a pulse of recovery: no check half way" ;;
+        *) kvt_fail "the migration did not get half way" ;;
+    esac
+fi
 ceph osd unset norecover > /dev/null
 
 t0=$(date +%s) n=0
