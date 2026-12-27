@@ -10,9 +10,9 @@ kvt_mig.py state <pool>
     (last_force_op_resend_prenautilus) and mig_epoch.
 kvt_mig.py pulse <pool> <fraction> [pulses]
     With norecover set (recovery moves the objects of a migration), let
-    recovery run in short pulses until the PGs that are migrating have
-    moved <fraction> of their objects.  Leaves norecover set.  Exit 0 when
-    there, 3 if no PG is migrating any more, 1 if it never got there.
+    recovery run in short pulses until a migrating PG has moved <fraction>
+    of its objects and has more to move.  Leaves norecover set.  Exit 0
+    when there, 3 if no PG is migrating any more, 1 if it never got there.
 kvt_mig.py snap <file> <client gid> <object prefix>
     Add the client's ops on objects with that prefix that the OSDs' op
     histories hold now to <file>.  The histories are bounded, and a
@@ -104,7 +104,10 @@ def cmd_state(name):
 
 
 def progress(name):
-    """(moved, left) objects of the source's migrating PGs, or None."""
+    """(moved, left) objects of the migrating PG that is furthest along of
+    those with objects left (of all the migrating PGs if none has any left),
+    or None.  PGs move one after another, and one that is done leaves the
+    set, so the sum over the set says little of how far a PG is."""
     st, _, src = migration(osd_dump(), name)
     if st != "migrating" or not src:
         return None
@@ -114,11 +117,16 @@ def progress(name):
     j = ceph_json("pg", "ls-by-pool", src["pool_name"])
     stats = j["pg_stats"] if isinstance(j, dict) else j
     moved = left = 0
+    best = None
     for s in stats:
         if int(s["pgid"].split(".")[1], 16) in want:
-            moved += s["stat_sum"].get("num_objects_migrated", 0)
-            left += s["stat_sum"].get("num_objects", 0)
-    return moved, left
+            m = s["stat_sum"].get("num_objects_migrated", 0)
+            n = s["stat_sum"].get("num_objects", 0)
+            moved += m
+            left += n
+            if n and (best is None or m * sum(best) > best[0] * (m + n)):
+                best = (m, n)
+    return best or (moved, left)
 
 
 def settled_progress(name):
@@ -143,13 +151,14 @@ def cmd_pulse(name, fraction, pulses):
             return 3
         moved, left = p
         frac = moved / (moved + left) if moved + left else 1.0
-        log("pulse %d: %d objects moved, %d left (%.0f%%)"
+        log("pulse %d: the PG furthest along has moved %d objects, %d left (%.0f%%)"
             % (i, moved, left, 100 * frac))
         if frac >= fraction:
             return 0
         if i == pulses:
             break
-        if i and moved - last_moved < 0.02 * (moved + left):
+        # fewer moved than before: another PG's turn, not a stall
+        if i and 0 <= moved - last_moved < 0.02 * (moved + left):
             secs = min(secs * 2, 16)
         last_moved = moved
         ceph("osd", "unset", "norecover")

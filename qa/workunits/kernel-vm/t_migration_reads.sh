@@ -9,9 +9,9 @@
 # objects.  Filler objects keep each PG migrating for a while.  Recovery,
 # which moves the objects, is held with norecover so that the migration
 # stands still for KVT_MIG_HOLD seconds just after it started (its first
-# PGs are migrating, none of their objects has moved), and again when the
-# PGs migrating then have moved a quarter, a half and three quarters of
-# their objects (KVT_MIG_STEPS): the first read of an object that has moved
+# PGs are migrating, none of their objects has moved), and again when a
+# migrating PG has moved a quarter, a half and three quarters of its
+# objects (KVT_MIG_STEPS): the first read of an object that has moved
 # since the last hold goes to the source, which redirects it to the target.
 # Then the migration runs to the end, and the loop goes on for a while
 # against the target.
@@ -129,21 +129,21 @@ for f in ${KVT_MIG_STEPS:-0.25 0.5 0.75}; do
     rc=0
     mig pulse $pool "$f" || rc=$?
     case $rc in
-        0) echo "hold: the migrating PGs have moved $f of their objects, for ${hold}s"
+        0) echo "hold: a migrating PG has moved $f of its objects, for ${hold}s"
            # the ops of the objects that moved fill the histories
            mig snap "$ops" "$gid" "$prefix"
            kvt_keep_op_history
            sleep "$hold"
            mig snap "$ops" "$gid" "$prefix"
            steps=$((steps + 1)) ;;
-        3) echo "no PG was migrating any more before $f of the objects had moved"
+        3) echo "no PG was migrating any more before one had moved $f of its objects"
            break ;;
-        *) kvt_fail "the migrating PGs did not get $f of their objects moved"
+        *) kvt_fail "no migrating PG got $f of its objects moved"
            break ;;
     esac
 done
 [ $steps -gt 0 ] ||
-    kvt_fail "no hold with part of the migrating PGs' objects moved (raise KVT_MIG_FILL)"
+    kvt_fail "no hold with part of a migrating PG's objects moved (raise KVT_MIG_FILL)"
 
 ceph osd unset norecover > /dev/null
 t0=$(date +%s)

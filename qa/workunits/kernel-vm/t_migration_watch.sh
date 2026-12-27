@@ -9,9 +9,9 @@
 # migrates; filler objects keep it migrating for a while, and recovery,
 # which moves the objects, is held with norecover twice: just after the
 # migration started (every PG of the pool is migrating, nothing has moved)
-# and when about half the objects have moved.  Before the migration, in both
-# holds, every 8 s while the rest of it runs (at most 5 times) and twice
-# after it, the host:
+# and when a PG has moved about half of its objects.  Before the
+# migration, in both holds, every 8 s while the rest of it runs (at most 5
+# times) and twice after it, the host:
 #   - resizes the image (rbd resize): the guest's kernel must see the new
 #     size, which it learns from the notify to the header's watchers;
 #   - sends a header update notify to the header (kvt_mig.py notify): the
