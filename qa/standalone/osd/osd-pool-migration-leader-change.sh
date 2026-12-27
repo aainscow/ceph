@@ -79,8 +79,7 @@ function strand_pending_source_pool_on_mon_a() {
         wait $cli
         wait_for_quorum 300 3 || return 1
         wait_for_leader a || return 1
-        CEPH_ARGS="${CEPH_ARGS/--mon-host=$CEPH_MON /--mon-host=$CEPH_MON_A }" \
-            ceph osd pool application disable .migrate-1 pending$attempt --yes-i-really-mean-it || return 1
+        ceph osd pool application disable .migrate-1 pending$attempt --yes-i-really-mean-it || return 1
     done
     test $ok = 1 || return 1
     kill -STOP $(cat $dir/mon.a.pid)
