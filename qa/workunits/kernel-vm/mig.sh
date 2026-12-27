@@ -15,7 +15,7 @@ mig_require() {
 # Pool migration is experimental and needs require_min_compat_client
 # pool_migration; mig_undo puts back what mig_prepare changed.
 exp_opt=enable_experimental_unrecoverable_data_corrupting_features
-exp_old= exp_set= req_set=
+exp_old= exp_set= req_set= bal_set=
 mig_prepare() {
     local f
     f=$(ceph config get mon $exp_opt)
@@ -28,6 +28,13 @@ mig_prepare() {
         mig_require
         req_set=1
     fi
+    # an upmap from the balancer changes the interval of a source PG, which
+    # can stop a migration for good (https://tracker.ceph.com/issues/84516)
+    if [ "$(ceph balancer status -f json |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["active"])')" = True ]; then
+        ceph balancer off
+        bal_set=1
+    fi
 }
 mig_undo() {
     if [ -n "$exp_set" ] && [ -n "$exp_old" ]; then
@@ -38,4 +45,5 @@ mig_undo() {
     [ -z "$req_set" ] ||
         ceph osd unset-require-min-compat-client pool_migration > /dev/null 2>&1 || true
     ceph config rm mon mon_pool_migration_max_pg_ratio || true
+    [ -z "$bal_set" ] || ceph balancer on || true
 }
