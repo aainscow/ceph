@@ -1,6 +1,7 @@
 import json
 import logging
 import socket
+import time
 
 from typing import List, Tuple
 from unittest import SkipTest
@@ -314,6 +315,7 @@ class MgrTestCase(CephTestCase):
             cls.mgr_cluster.mgr_stop(mgr_id)
         for mgr_id in cls.mgr_cluster.mgr_ids:
             cls.mgr_cluster.mgr_fail(mgr_id)
+            time.sleep(0.3)
 
         cls._assign_module_ports(ip_addr, module_name, config_name, min_port)
 
