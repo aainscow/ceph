@@ -1,4 +1,8 @@
 tasks:
+  - exec:
+      mon.a:
+        - ceph fs set cephfs session_timeout 30
+        - ceph fs set cephfs session_autoclose 30
   - cephfs_test_runner:
       modules:
         - tasks.mgr.test_prometheus
