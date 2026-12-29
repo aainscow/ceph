@@ -53,6 +53,8 @@ enum {
   l_rocksdb_sd_checked,
   l_rocksdb_sd_check_absent,
   l_rocksdb_sd_violations,
+  l_rocksdb_key_history_probes,
+  l_rocksdb_key_history_poisoned,
   l_rocksdb_compaction_jobs,
   l_rocksdb_compaction_input_records,
   l_rocksdb_compaction_output_records,
@@ -400,6 +402,10 @@ public:
   /// Every older single delete of the key was checked when it was issued, so
   /// the newest versions are enough.
   static constexpr size_t single_delete_check_max_versions = 256;
+  key_history_t get_key_history(
+    const std::string &prefix,
+    const char *k,
+    size_t keylen) override;
   void get_lsm_statistics(ceph::Formatter *f) override;
 private:
   rocksdb::ColumnFamilyHandle *cf_handle_by_id(uint32_t id) const;
