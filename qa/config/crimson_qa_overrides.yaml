@@ -14,6 +14,10 @@ overrides:
         seastore max concurrent transactions: 8
       client:
         debug_objecter: 20
+        # Only to the log file. The commands that a test runs would print it, and
+        # wait for teuthology to collect it.
+        log to stderr: false
+        err to stderr: true
     crimson_compat: true
   workunit:
     env:
