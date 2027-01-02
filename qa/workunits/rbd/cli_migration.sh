@@ -659,7 +659,7 @@ EOF
 }
 
 # make sure rbd pool is EMPTY.. this is a test script!!
-rbd ls 2>&1 | wc -l | grep -v '^0$' && echo "nonempty rbd pool, aborting!  run this script on an empty test cluster only." && exit 1
+rbd ls | wc -l | grep -v '^0$' && echo "nonempty rbd pool, aborting!  run this script on an empty test cluster only." && exit 1
 
 setup_tempdir
 trap 'cleanup $?' INT TERM EXIT
